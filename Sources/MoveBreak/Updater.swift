@@ -271,6 +271,68 @@ final class Updater {
 
     // MARK: - Stage
 
+    // Only this offline fixture can inject operations; production callers cannot select
+    // commands or bypass trust policy. Both paths use the same private orchestration.
+    static func runStagingFixture(directory: URL, failingAt: String?)
+        -> (events: [String], cleanupCount: Int, appURL: URL?) {
+        var events: [String] = []
+        var cleanupCount = 0
+        func record(_ name: String) throws {
+            events.append(name)
+            if failingAt == name { throw StagingFailure(message: name) }
+        }
+        let operations = StageOperations(
+            prepare: {
+                try record("prepare")
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                return directory
+            },
+            download: { _ in try record("download") },
+            archive: { try record("archive"); return $0.appendingPathComponent("canonical.zip") },
+            digest: { _ in try record("digest") },
+            extract: { _, root in
+                try record("extract")
+                try FileManager.default.createDirectory(
+                    at: root.appendingPathComponent("MoveBreak.app"), withIntermediateDirectories: true)
+            },
+            tree: { _ in try record("tree") },
+            removeArchive: { _ in events.append("removeArchive") },
+            containment: { _, _ in try record("containment") },
+            metadata: { _ in try record("metadata") },
+            signature: { _ in try record("signature") },
+            continuity: { _ in try record("continuity") },
+            quarantine: { _ in try record("quarantine") },
+            cleanup: { root in
+                cleanupCount += 1
+                try? FileManager.default.removeItem(at: root)
+            }
+        )
+        let outcome = downloadAndVerify(operations: operations)
+        if case .success(let appURL) = outcome { return (events, cleanupCount, appURL) }
+        return (events, cleanupCount, nil)
+    }
+
+    private struct StagingFailure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    private struct StageOperations {
+        let prepare: () throws -> URL
+        let download: (URL) throws -> Void
+        let archive: (URL) throws -> URL
+        let digest: (URL) throws -> Void
+        let extract: (URL, URL) throws -> Void
+        let tree: (URL) throws -> Void
+        let removeArchive: (URL) -> Void
+        let containment: (URL, URL) throws -> Void
+        let metadata: (URL) throws -> Void
+        let signature: (URL) throws -> Void
+        let continuity: (URL) throws -> Void
+        let quarantine: (URL) throws -> Void
+        let cleanup: (URL) -> Void
+    }
+
     private enum StageOutcome {
         case success(URL)
         case failure(String)
@@ -297,117 +359,132 @@ final class Updater {
         }
     }
 
-    /// Runs entirely on a background queue: download, digest check, unzip, verify, de-quarantine.
+    /// Runs entirely on a background queue with fixed production operations.
     private func downloadAndVerify(candidate: ReleaseCandidate, runningSigner: CodeSigningIdentity) -> StageOutcome {
+        Self.downloadAndVerify(operations: productionStageOperations(candidate: candidate, runningSigner: runningSigner))
+    }
+
+    private static func downloadAndVerify(operations: StageOperations) -> StageOutcome {
+        do {
+            let stagingDir = try operations.prepare()
+            var retainWorkspace = false
+            defer {
+                if !retainWorkspace { operations.cleanup(stagingDir) }
+            }
+            let archive = try downloadAndValidateArchive(in: stagingDir, operations: operations)
+            let appURL = try extractAndValidateBundle(archive: archive, in: stagingDir, operations: operations)
+            try verifyTrustAndRemoveQuarantine(appURL: appURL, operations: operations)
+            retainWorkspace = true
+            return .success(appURL)
+        } catch {
+            return .failure(error.localizedDescription)
+        }
+    }
+
+    private func prepareSecureWorkspace() throws -> URL {
         let fm = FileManager.default
         guard let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            return .failure("no Application Support directory")
+            throw StagingFailure(message: "no Application Support directory")
         }
         let requestedUpdatesRoot = appSupport.appendingPathComponent("MoveBreak/Updates", isDirectory: true)
         let updatesRoot: URL
-
         do {
             updatesRoot = try StagingPathValidation.prepareSecureDirectory(
-                at: requestedUpdatesRoot,
-                containedIn: appSupport
+                at: requestedUpdatesRoot, containedIn: appSupport
             )
         } catch {
-            return .failure("could not prepare updates root: \(error.localizedDescription)")
+            throw StagingFailure(message: "could not prepare updates root: \(error.localizedDescription)")
         }
-
         // Drop staging directories from previous checks so these don't accumulate.
         StagingPathValidation.cleanStagingRoot(at: updatesRoot)
-
         let requestedStagingDir = updatesRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let stagingDir: URL
         do {
-            stagingDir = try StagingPathValidation.prepareSecureDirectory(
-                at: requestedStagingDir,
-                containedIn: updatesRoot
+            return try StagingPathValidation.prepareSecureDirectory(
+                at: requestedStagingDir, containedIn: updatesRoot
             )
         } catch {
-            return .failure("could not create staging directory: \(error.localizedDescription)")
+            throw StagingFailure(message: "could not create staging directory: \(error.localizedDescription)")
         }
+    }
 
-        let zipPath = stagingDir.appendingPathComponent(assetName)
+    private static func downloadAndValidateArchive(in stagingDir: URL, operations: StageOperations) throws -> URL {
+        try operations.download(stagingDir)
+        let archive = try operations.archive(stagingDir)
+        try operations.digest(archive)
+        return archive
+    }
 
-        if let error = downloader.download(from: candidate.downloadURL, to: zipPath) {
-            try? fm.removeItem(at: stagingDir)
-            return .failure(error)
-        }
-
-        let canonicalArchive: URL
-        do {
-            canonicalArchive = try StagingPathValidation.validateArchive(
-                at: zipPath,
-                stagingDir: stagingDir
-            )
-            try ArchiveDigestValidation.verifyArchive(
-                at: canonicalArchive,
-                expectedHexDigest: candidate.expectedDigest
-            )
-        } catch {
-            try? fm.removeItem(at: stagingDir)
-            return .failure(error.localizedDescription)
-        }
-
-        let unzipResult = UpdateToolCommand.extractArchive(
-            archive: canonicalArchive,
-            destination: stagingDir
-        ).run()
-        guard unzipResult.isSuccess else {
-            try? fm.removeItem(at: stagingDir)
-            let detail = unzipResult.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            return .failure("couldn't unzip download: \(detail.isEmpty ? "exit code \(unzipResult.exitCode)" : detail)")
-        }
-
-        do {
-            try StagingPathValidation.validateExtractedTree(in: stagingDir)
-        } catch {
-            try? fm.removeItem(at: stagingDir)
-            return .failure(error.localizedDescription)
-        }
-
-        try? fm.removeItem(at: canonicalArchive)
-
+    private static func extractAndValidateBundle(
+        archive: URL, in stagingDir: URL, operations: StageOperations
+    ) throws -> URL {
+        try operations.extract(archive, stagingDir)
+        try operations.tree(stagingDir)
+        operations.removeArchive(archive)
         let appURL = stagingDir.appendingPathComponent("MoveBreak.app")
+        try operations.containment(appURL, stagingDir)
+        try operations.metadata(appURL)
+        return appURL
+    }
+
+    private static func verifyTrustAndRemoveQuarantine(appURL: URL, operations: StageOperations) throws {
+        try operations.signature(appURL)
+        try operations.continuity(appURL)
+        // URLSession downloads carry quarantine. Clear it only after all trust checks.
+        try operations.quarantine(appURL)
+    }
+
+    private func productionStageOperations(
+        candidate: ReleaseCandidate, runningSigner: CodeSigningIdentity
+    ) -> StageOperations {
+        let fm = FileManager.default
         let expectedBundleID = Bundle.main.bundleIdentifier ?? "com.mike.movebreak"
         let expectedExecutable = (Bundle.main.infoDictionary?["CFBundleExecutable"] as? String) ?? "MoveBreak"
+        return StageOperations(
+            prepare: { try self.prepareSecureWorkspace() },
+            download: { stagingDir in
+                if let error = self.downloader.download(
+                    from: candidate.downloadURL, to: stagingDir.appendingPathComponent(self.assetName)
+                ) { throw StagingFailure(message: error) }
+            },
+            archive: { stagingDir in
+                try StagingPathValidation.validateArchive(
+                    at: stagingDir.appendingPathComponent(self.assetName), stagingDir: stagingDir)
+            },
+            digest: { try ArchiveDigestValidation.verifyArchive(at: $0, expectedHexDigest: candidate.expectedDigest) },
+            extract: Self.extractArchive,
+            tree: { try StagingPathValidation.validateExtractedTree(in: $0) },
+            removeArchive: { try? fm.removeItem(at: $0) },
+            containment: { appURL, stagingDir in
+                try StagingPathValidation.validateContainment(
+                    appURL: appURL, stagingDir: stagingDir, expectedExecutable: expectedExecutable)
+            },
+            metadata: { appURL in
+                try BundleMetadataValidation.validateBundleMetadata(
+                    appURL: appURL, expectedBundleID: expectedBundleID,
+                    expectedExecutable: expectedExecutable, releaseTag: candidate.tagName)
+            },
+            signature: { try CodeSigningPolicy.verifyStrictCodeSignature(at: $0) },
+            continuity: { appURL in
+                guard case .success(let candidateSigner) = CodeSigningPolicy.inspect(at: appURL) else {
+                    throw SigningTrustError.candidateSignatureInvalid("could not read code signature information")
+                }
+                try CodeSigningPolicy.verifySignerContinuity(running: runningSigner, candidate: candidateSigner)
+            },
+            quarantine: { appURL in
+                guard UpdateToolCommand.removeQuarantine(bundle: appURL).run().isSuccess else {
+                    throw StagingFailure(message: "couldn't clear quarantine flag")
+                }
+            },
+            cleanup: { try? fm.removeItem(at: $0) }
+        )
+    }
 
-        do {
-            try StagingPathValidation.validateContainment(
-                appURL: appURL,
-                stagingDir: stagingDir,
-                expectedExecutable: expectedExecutable
-            )
-            try BundleMetadataValidation.validateBundleMetadata(
-                appURL: appURL,
-                expectedBundleID: expectedBundleID,
-                expectedExecutable: expectedExecutable,
-                releaseTag: candidate.tagName
-            )
-            try CodeSigningPolicy.verifyStrictCodeSignature(at: appURL)
-
-            let candidateSignerResult = CodeSigningPolicy.inspect(at: appURL)
-            guard case .success(let candidateSigner) = candidateSignerResult else {
-                throw SigningTrustError.candidateSignatureInvalid("could not read code signature information")
-            }
-            try CodeSigningPolicy.verifySignerContinuity(running: runningSigner, candidate: candidateSigner)
-        } catch {
-            try? fm.removeItem(at: stagingDir)
-            return .failure(error.localizedDescription)
+    private static func extractArchive(_ archive: URL, into stagingDir: URL) throws {
+        let result = UpdateToolCommand.extractArchive(archive: archive, destination: stagingDir).run()
+        guard result.isSuccess else {
+            let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw StagingFailure(message: "couldn't unzip download: \(detail.isEmpty ? "exit code \(result.exitCode)" : detail)")
         }
-
-        // URLSession-downloaded files carry com.apple.quarantine; the bundle isn't
-        // notarized, so Gatekeeper would block it on relaunch unless this is cleared.
-        // Clear quarantine ONLY after every signature, digest, and containment check succeeds.
-        let xattrResult = UpdateToolCommand.removeQuarantine(bundle: appURL).run()
-        guard xattrResult.isSuccess else {
-            try? fm.removeItem(at: stagingDir)
-            return .failure("couldn't clear quarantine flag")
-        }
-
-        return .success(appURL)
     }
 
     // MARK: - Install
