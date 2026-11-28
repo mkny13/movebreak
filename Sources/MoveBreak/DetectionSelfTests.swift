@@ -641,8 +641,36 @@ enum DetectionSelfTests {
     }
 
 
+    private static func runLaunchModeCases() -> Int {
+        let cases: [(name: String, arguments: [String], expected: LaunchMode)] = [
+            ("empty arguments launch normally", [], .normal),
+            ("demo flag shows prompt", ["--demo"], .demo),
+            ("PT demo flag shows routine", ["--demo-pt"], .demoPT),
+            ("builder demo flag shows editor", ["--demo-builder"], .demoBuilder),
+            ("PT outranks prompt demo", ["--demo", "--demo-pt"], .demoPT),
+            ("PT outranks builder demo", ["--demo-builder", "--demo-pt"], .demoPT),
+            ("prompt outranks builder demo", ["--demo-builder", "--demo"], .demo),
+        ]
+        let reporter = SelfTestReporter()
+        for testCase in cases {
+            // Precedence is fixed, independent of the order of command-line flags.
+            for arguments in [testCase.arguments, Array(testCase.arguments.reversed())] {
+                let actual = LaunchMode(arguments: arguments)
+                reporter.check(
+                    "\(testCase.name): \(arguments)",
+                    actual == testCase.expected,
+                    detail: "expected \(testCase.expected), got \(actual)"
+                )
+            }
+        }
+        return reporter.failureCount
+    }
+
     static func run() -> Int {
         var failures = 0
+        print("Launch mode precedence")
+        failures += runLaunchModeCases()
+        print("")
         print("CoreAudio active-only reads and fallback cache")
         failures += runAudioReadOptimizationCases()
         print("")
