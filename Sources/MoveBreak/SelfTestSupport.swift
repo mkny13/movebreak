@@ -116,6 +116,58 @@ final class SelfTestReporter {
     }
 }
 
+/// POSIX seams for `SelfTestSupport.captureOutput`; self-tests replace individual operations to
+/// inject deterministic failures while production-style callers use `.system`.
+struct SelfTestCaptureOperations {
+    var makePipe: (UnsafeMutablePointer<Int32>) -> Int32
+    var duplicate: (Int32) -> Int32
+    var duplicate2: (Int32, Int32) -> Int32
+    var read: (Int32, UnsafeMutableRawPointer, Int) -> Int
+
+    static let system = SelfTestCaptureOperations(
+        makePipe: { Darwin.pipe($0) },
+        duplicate: { Darwin.dup($0) },
+        duplicate2: { Darwin.dup2($0, $1) },
+        read: { Darwin.read($0, $1, $2) }
+    )
+}
+
+/// Sole owner of one descriptor. `close()` is idempotent so an early hand-off close and the
+/// owner's scope-exit close cannot double-close a reused descriptor number.
+final class SelfTestOwnedDescriptor {
+    private(set) var raw: Int32
+
+    init(_ raw: Int32) {
+        self.raw = raw
+    }
+
+    func close() {
+        guard raw >= 0 else { return }
+        Darwin.close(raw)
+        raw = -1
+    }
+}
+
+struct SelfTestCapturePipe {
+    let read: SelfTestOwnedDescriptor
+    let write: SelfTestOwnedDescriptor
+
+    init(stream: String, operations: SelfTestCaptureOperations) throws {
+        var descriptors: [Int32] = [-1, -1]
+        let result = descriptors.withUnsafeMutableBufferPointer { operations.makePipe($0.baseAddress!) }
+        guard result == 0 else {
+            throw SelfTestInfrastructureError.posix(operation: "create \(stream) capture pipe", code: errno)
+        }
+        read = SelfTestOwnedDescriptor(descriptors[0])
+        write = SelfTestOwnedDescriptor(descriptors[1])
+    }
+
+    func close() {
+        read.close()
+        write.close()
+    }
+}
+
 enum SelfTestSupport {
     static func withStandardInput<T>(from descriptor: Int32, perform: () throws -> T) throws -> T {
         let savedInput = dup(STDIN_FILENO)
@@ -143,123 +195,107 @@ enum SelfTestSupport {
     }
 
     static func captureOutput(
-        pipeFactory: (UnsafeMutablePointer<Int32>) -> Int32 = { Darwin.pipe($0) },
+        operations: SelfTestCaptureOperations = .system,
         block: () throws -> Void
     ) throws -> (stdout: String, stderr: String) {
-        var outPipe: [Int32] = [-1, -1]
-        var errPipe: [Int32] = [-1, -1]
-        let outPipeResult = outPipe.withUnsafeMutableBufferPointer {
-            pipeFactory($0.baseAddress!)
-        }
-        guard outPipeResult == 0 else {
-            throw SelfTestInfrastructureError.posix(operation: "create stdout capture pipe", code: errno)
-        }
-        let errPipeResult = errPipe.withUnsafeMutableBufferPointer {
-            pipeFactory($0.baseAddress!)
-        }
-        guard errPipeResult == 0 else {
-            let code = errno
-            close(outPipe[0])
-            close(outPipe[1])
-            throw SelfTestInfrastructureError.posix(operation: "create stderr capture pipe", code: code)
-        }
-
-        let savedOut = dup(STDOUT_FILENO)
-        let savedErr = dup(STDERR_FILENO)
-        guard savedOut >= 0, savedErr >= 0 else {
-            let code = errno
-            if savedOut >= 0 { close(savedOut) }
-            if savedErr >= 0 { close(savedErr) }
-            outPipe.forEach { close($0) }
-            errPipe.forEach { close($0) }
-            throw SelfTestInfrastructureError.posix(operation: "duplicate standard output", code: code)
-        }
+        // Each pipe endpoint and saved standard descriptor has exactly one owner whose
+        // lexical `defer` is its only cleanup path, whichever step below exits early.
+        let outPipe = try SelfTestCapturePipe(stream: "stdout", operations: operations)
+        defer { outPipe.close() }
+        let errPipe = try SelfTestCapturePipe(stream: "stderr", operations: operations)
+        defer { errPipe.close() }
+        let savedOut = try duplicateStandardDescriptor(STDOUT_FILENO, stream: "stdout", operations: operations)
+        defer { savedOut.close() }
+        let savedErr = try duplicateStandardDescriptor(STDERR_FILENO, stream: "stderr", operations: operations)
+        defer { savedErr.close() }
 
         fflush(stdout)
         fflush(stderr)
-        guard dup2(outPipe[1], STDOUT_FILENO) >= 0 else {
-            let code = errno
-            close(savedOut)
-            close(savedErr)
-            outPipe.forEach { close($0) }
-            errPipe.forEach { close($0) }
-            throw SelfTestInfrastructureError.posix(operation: "redirect stdout", code: code)
-        }
-        guard dup2(errPipe[1], STDERR_FILENO) >= 0 else {
-            let code = errno
-            _ = dup2(savedOut, STDOUT_FILENO)
-            close(savedOut)
-            close(savedErr)
-            outPipe.forEach { close($0) }
-            errPipe.forEach { close($0) }
-            throw SelfTestInfrastructureError.posix(operation: "redirect stderr", code: code)
-        }
-        close(outPipe[1])
-        close(errPipe[1])
-
-        let blockError: Error?
+        let primaryError: Error?
         do {
+            try redirect(STDOUT_FILENO, to: outPipe.write, stream: "stdout", operations: operations)
+            try redirect(STDERR_FILENO, to: errPipe.write, stream: "stderr", operations: operations)
+            // The standard descriptors now hold the write ends; closing these lets reads reach EOF.
+            outPipe.write.close()
+            errPipe.write.close()
             try block()
-            blockError = nil
+            primaryError = nil
         } catch {
-            blockError = error
+            primaryError = error
         }
         fflush(stdout)
         fflush(stderr)
 
-        let restoreOutResult = dup2(savedOut, STDOUT_FILENO)
-        let restoreOutError = errno
-        let restoreErrResult = dup2(savedErr, STDERR_FILENO)
-        let restoreErrError = errno
-        close(savedOut)
-        close(savedErr)
-        guard restoreOutResult >= 0 else {
-            close(outPipe[0])
-            close(errPipe[0])
-            throw SelfTestInfrastructureError.posix(operation: "restore stdout", code: restoreOutError)
-        }
-        guard restoreErrResult >= 0 else {
-            close(outPipe[0])
-            close(errPipe[0])
-            throw SelfTestInfrastructureError.posix(operation: "restore stderr", code: restoreErrError)
-        }
-        if let blockError {
-            close(outPipe[0])
-            close(errPipe[0])
-            throw blockError
-        }
+        let restoreOutError = restore(STDOUT_FILENO, from: savedOut, stream: "stdout", operations: operations)
+        let restoreErrError = restore(STDERR_FILENO, from: savedErr, stream: "stderr", operations: operations)
+        if let primaryError { throw primaryError }
+        if let restoreError = restoreOutError ?? restoreErrError { throw restoreError }
 
-        func readPipe(_ descriptor: Int32, stream: String) throws -> String {
-            defer { close(descriptor) }
-            var data = Data()
-            var buffer = [UInt8](repeating: 0, count: 1024)
-            while true {
-                let count = read(descriptor, &buffer, buffer.count)
-                if count > 0 {
-                    data.append(buffer, count: count)
-                } else if count < 0 && errno == EINTR {
-                    continue
-                } else if count < 0 {
-                    throw SelfTestInfrastructureError.posix(operation: "read captured \(stream)", code: errno)
-                } else {
-                    break
-                }
-            }
-            guard let value = String(data: data, encoding: .utf8) else {
-                throw SelfTestInfrastructureError.invalidUTF8(stream: stream)
-            }
-            return value
-        }
-
-        let capturedOut: String
-        do {
-            capturedOut = try readPipe(outPipe[0], stream: "stdout")
-        } catch {
-            close(errPipe[0])
-            throw error
-        }
-        let capturedErr = try readPipe(errPipe[0], stream: "stderr")
+        let capturedOut = try readCaptured(outPipe.read, stream: "stdout", operations: operations)
+        let capturedErr = try readCaptured(errPipe.read, stream: "stderr", operations: operations)
         return (capturedOut, capturedErr)
+    }
+
+    private static func duplicateStandardDescriptor(
+        _ descriptor: Int32,
+        stream: String,
+        operations: SelfTestCaptureOperations
+    ) throws -> SelfTestOwnedDescriptor {
+        let duplicate = operations.duplicate(descriptor)
+        guard duplicate >= 0 else {
+            throw SelfTestInfrastructureError.posix(operation: "duplicate \(stream)", code: errno)
+        }
+        return SelfTestOwnedDescriptor(duplicate)
+    }
+
+    private static func redirect(
+        _ standardDescriptor: Int32,
+        to target: SelfTestOwnedDescriptor,
+        stream: String,
+        operations: SelfTestCaptureOperations
+    ) throws {
+        guard operations.duplicate2(target.raw, standardDescriptor) >= 0 else {
+            throw SelfTestInfrastructureError.posix(operation: "redirect \(stream)", code: errno)
+        }
+    }
+
+    private static func restore(
+        _ standardDescriptor: Int32,
+        from saved: SelfTestOwnedDescriptor,
+        stream: String,
+        operations: SelfTestCaptureOperations
+    ) -> SelfTestInfrastructureError? {
+        guard operations.duplicate2(saved.raw, standardDescriptor) >= 0 else {
+            return .posix(operation: "restore \(stream)", code: errno)
+        }
+        return nil
+    }
+
+    private static func readCaptured(
+        _ descriptor: SelfTestOwnedDescriptor,
+        stream: String,
+        operations: SelfTestCaptureOperations
+    ) throws -> String {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 1024)
+        while true {
+            let count = buffer.withUnsafeMutableBytes {
+                operations.read(descriptor.raw, $0.baseAddress!, $0.count)
+            }
+            if count > 0 {
+                data.append(buffer, count: count)
+            } else if count < 0 && errno == EINTR {
+                continue
+            } else if count < 0 {
+                throw SelfTestInfrastructureError.posix(operation: "read captured \(stream)", code: errno)
+            } else {
+                break
+            }
+        }
+        guard let value = String(data: data, encoding: .utf8) else {
+            throw SelfTestInfrastructureError.invalidUTF8(stream: stream)
+        }
+        return value
     }
 
     static func posixMode(at path: String) -> Int? {
