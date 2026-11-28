@@ -87,6 +87,26 @@ final class SerialPollScheduler {
     }
 }
 
+/// Pure launch selection; preserve PT, prompt, then builder precedence regardless of flag order.
+enum LaunchMode: Equatable {
+    case normal
+    case demo
+    case demoPT
+    case demoBuilder
+
+    init(arguments: [String]) {
+        if arguments.contains("--demo-pt") {
+            self = .demoPT
+        } else if arguments.contains("--demo") {
+            self = .demo
+        } else if arguments.contains("--demo-builder") {
+            self = .demoBuilder
+        } else {
+            self = .normal
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private let detector = SessionDetector()
@@ -103,6 +123,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var detectedState: SessionState = .idle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        setUpControlSurfaces()
+        guard detector.isSupported else {
+            reportUnsupported()
+            return
+        }
+
+        let mode = LaunchMode(arguments: CommandLine.arguments)
+        switch mode {
+        case .normal:
+            startNormalRuntime()
+        case .demo, .demoPT, .demoBuilder:
+            presentDemo(mode)
+        }
+    }
+
+    private func setUpControlSurfaces() {
         setUpStatusItem()
         SessionLogger.shared.recoverAndRetry()
         NotificationCenter.default.addObserver(
@@ -127,36 +163,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
 
-        guard detector.isSupported else {
-            reportUnsupported()
-            return
-        }
+    }
 
-        // --demo / --demo-pt / --demo-builder show the panels straight away, so they can
-        // be checked without waiting to be in a real meeting.
-        if CommandLine.arguments.contains("--demo-pt") {
+    /// Present demo panels without starting polling or the updater.
+    private func presentDemo(_ mode: LaunchMode) {
+        switch mode {
+        case .demoPT:
             wirePromptCallbacks()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 self?.routineWindow.show(Routines.demoGenerated)
             }
-            return
-        }
-        if CommandLine.arguments.contains("--demo") {
+        case .demo:
             wirePromptCallbacks()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 guard let self else { return }
                 self.prompt.show(for: .meeting, offer: .generated(Routines.demoGenerated))
             }
-            return
-        }
-        if CommandLine.arguments.contains("--demo-builder") {
+        case .demoBuilder:
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 guard let self else { return }
                 self.routineBuilder.show(store: self.routineStore)
             }
+        case .normal:
             return
         }
+    }
 
+    private func startNormalRuntime() {
         // Polling runs on a background queue, so this callback arrives off the main
         // thread. Every UI touch from here must hop back, or AppKit aborts the process.
         detector.onPromptDue = { [weak self] state in
