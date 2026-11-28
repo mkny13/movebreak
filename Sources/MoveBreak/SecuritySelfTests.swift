@@ -645,6 +645,200 @@ enum SecuritySelfTests {
         return reporter.failureCount
     }
 
+    private struct InjectedCaptureFailure: Error, Equatable {
+        let marker: Int
+    }
+
+    private enum CaptureScenario: String, CaseIterable {
+        case success = "successful capture"
+        case stderrPipe = "stderr pipe creation failure"
+        case duplicate = "standard descriptor duplication failure"
+        case redirect = "stdout/stderr redirect failure"
+        case throwingBody = "throwing body"
+        case read = "captured stream read failure"
+
+        var redirectsStandardStreams: Bool {
+            switch self {
+            case .success, .redirect, .throwingBody, .read: return true
+            case .stderrPipe, .duplicate: return false
+            }
+        }
+    }
+
+    private struct DescriptorIdentity: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let specialDevice: dev_t
+    }
+
+    private static func descriptorIdentity(_ descriptor: Int32) -> DescriptorIdentity? {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { return nil }
+        return DescriptorIdentity(device: info.st_dev, inode: info.st_ino, specialDevice: info.st_rdev)
+    }
+
+    private static func standardStreamIdentities() -> [DescriptorIdentity?] {
+        [descriptorIdentity(STDOUT_FILENO), descriptorIdentity(STDERR_FILENO)]
+    }
+
+    /// Fails the `occurrence`th `dup2` aimed at `target`; when `performFirst` is set the real
+    /// call still runs so an injected restore failure cannot leave a stream redirected.
+    private static func failingDuplicate2(
+        target: Int32,
+        occurrence: Int,
+        performFirst: Bool = false
+    ) -> (Int32, Int32) -> Int32 {
+        var calls = 0
+        return { source, destination in
+            guard destination == target else { return Darwin.dup2(source, destination) }
+            calls += 1
+            guard calls == occurrence else { return Darwin.dup2(source, destination) }
+            if performFirst { _ = Darwin.dup2(source, destination) }
+            errno = EIO
+            return -1
+        }
+    }
+
+    private static func failedOperation(_ error: Error) -> String? {
+        guard case SelfTestInfrastructureError.posix(let operation, _)? = error as? SelfTestInfrastructureError else {
+            return nil
+        }
+        return operation
+    }
+
+    /// Runs one capture attempt for `scenario` and reports whether its observable outcome matched.
+    private static func exerciseCapture(_ scenario: CaptureScenario) -> [String] {
+        var operations = SelfTestCaptureOperations.system
+        let bodyFailure = InjectedCaptureFailure(marker: 146)
+        var body: () throws -> Void = {
+            print("captured-out", terminator: "")
+            fputs("captured-err", stderr)
+        }
+        var expectedOperations: [String] = []
+        switch scenario {
+        case .success:
+            break
+        case .stderrPipe:
+            var pipeCalls = 0
+            operations.makePipe = { descriptors in
+                pipeCalls += 1
+                guard pipeCalls == 2 else { return Darwin.pipe(descriptors) }
+                errno = EMFILE
+                return -1
+            }
+            expectedOperations = ["create stderr capture pipe"]
+        case .duplicate:
+            operations.duplicate = { descriptor in
+                guard descriptor == STDERR_FILENO else { return Darwin.dup(descriptor) }
+                errno = EMFILE
+                return -1
+            }
+            expectedOperations = ["duplicate stderr"]
+        case .redirect:
+            expectedOperations = ["redirect stdout", "redirect stderr"]
+        case .throwingBody:
+            body = { throw bodyFailure }
+        case .read:
+            operations.read = { _, _, _ in
+                errno = EIO
+                return -1
+            }
+            expectedOperations = ["read captured stdout"]
+        }
+
+        var problems: [String] = []
+        let attempts: [SelfTestCaptureOperations]
+        if scenario == .redirect {
+            var stdoutFailure = operations
+            stdoutFailure.duplicate2 = failingDuplicate2(target: STDOUT_FILENO, occurrence: 1)
+            var stderrFailure = operations
+            stderrFailure.duplicate2 = failingDuplicate2(target: STDERR_FILENO, occurrence: 1)
+            attempts = [stdoutFailure, stderrFailure]
+        } else {
+            attempts = [operations]
+        }
+        for (index, attemptOperations) in attempts.enumerated() {
+            let streamsBefore = standardStreamIdentities()
+            do {
+                let captured = try SelfTestSupport.captureOutput(operations: attemptOperations, block: body)
+                if scenario != .success {
+                    problems.append("capture unexpectedly succeeded")
+                } else if captured.stdout != "captured-out" || captured.stderr != "captured-err" {
+                    problems.append("captured stdout=\(captured.stdout), stderr=\(captured.stderr)")
+                }
+            } catch {
+                switch scenario {
+                case .success:
+                    problems.append("unexpected error: \(error)")
+                case .throwingBody:
+                    if (error as? InjectedCaptureFailure) != bodyFailure {
+                        problems.append("body error was replaced by \(error)")
+                    }
+                default:
+                    if failedOperation(error) != expectedOperations[index] {
+                        problems.append("expected \(expectedOperations[index]), got \(error)")
+                    }
+                }
+            }
+            if scenario.redirectsStandardStreams && standardStreamIdentities() != streamsBefore {
+                problems.append("standard output/error were not restored")
+            }
+        }
+        return problems
+    }
+
+    private static func runOutputCaptureOwnershipCases() -> Int {
+        let reporter = SelfTestReporter()
+        for scenario in CaptureScenario.allCases {
+            var problems = autoreleasepool { exerciseCapture(scenario) }
+            let before = SelfTestSupport.openFileDescriptorCount()
+            for _ in 0..<20 {
+                problems += autoreleasepool { exerciseCapture(scenario) }
+            }
+            let after = SelfTestSupport.openFileDescriptorCount()
+            reporter.check(
+                "capture \(scenario.rawValue): outcome and stream restoration hold for every iteration",
+                problems.isEmpty,
+                detail: problems.first ?? ""
+            )
+            reporter.check(
+                "capture \(scenario.rawValue): 20 iterations restore warmed descriptor baseline",
+                before == after,
+                detail: "before=\(before), after=\(after)"
+            )
+        }
+
+        // An injected restore failure performs the real restore first, so the stream is safe while
+        // the typed error and body-error precedence are observed.
+        let bodyFailure = InjectedCaptureFailure(marker: 147)
+        for bodyThrows in [false, true] {
+            var operations = SelfTestCaptureOperations.system
+            operations.duplicate2 = failingDuplicate2(target: STDOUT_FILENO, occurrence: 2, performFirst: true)
+            let streamsBefore = standardStreamIdentities()
+            let before = SelfTestSupport.openFileDescriptorCount()
+            var observed: Error?
+            do {
+                _ = try SelfTestSupport.captureOutput(operations: operations) {
+                    if bodyThrows { throw bodyFailure }
+                }
+            } catch {
+                observed = error
+            }
+            let after = SelfTestSupport.openFileDescriptorCount()
+            let outcomeMatches = bodyThrows
+                ? (observed as? InjectedCaptureFailure) == bodyFailure
+                : observed.map(failedOperation) == "restore stdout"
+            reporter.check(
+                bodyThrows
+                    ? "capture restore failure preserves the original body error"
+                    : "capture restore failure is a typed restore stdout error",
+                outcomeMatches && before == after && standardStreamIdentities() == streamsBefore,
+                detail: "error=\(observed.map { "\($0)" } ?? "none"), before=\(before), after=\(after)"
+            )
+        }
+        return reporter.failureCount
+    }
+
     static func run() -> Int {
         var failures = 0
         print("Runtime configuration: numeric bounds and safety")
@@ -664,6 +858,9 @@ enum SecuritySelfTests {
         print("")
         print("Secret input, terminal echo suppression & redaction")
         failures += runSecretRedactionCases()
+        print("")
+        print("Self-test output capture descriptor ownership")
+        failures += runOutputCaptureOwnershipCases()
         return failures
     }
 }
