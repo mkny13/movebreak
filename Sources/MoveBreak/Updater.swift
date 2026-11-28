@@ -271,6 +271,12 @@ final class Updater {
 
     // MARK: - Stage
 
+    // Offline fixture entry point; the production staging boundary remains private.
+    static func runStagingFixture(directory: URL, failingAt: String?)
+        -> (events: [String], cleanupCount: Int, appURL: URL?) {
+        return ([], 0, nil)
+    }
+
     private enum StageOutcome {
         case success(URL)
         case failure(String)

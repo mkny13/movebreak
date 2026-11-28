@@ -2,6 +2,44 @@ import Darwin
 import Foundation
 
 enum UpdateSelfTests {
+    private static func runStagingOrderCases() -> Int {
+        let reporter = SelfTestReporter()
+        let steps = ["prepare", "download", "archive", "digest", "extract", "tree",
+                     "removeArchive", "containment", "metadata", "signature", "continuity", "quarantine"]
+        let outcomes: [(String, [String?])] = [
+            ("download failure", ["download"]),
+            ("archive/digest failure", ["archive", "digest"]),
+            ("extraction/tree failure", ["extract", "tree"]),
+            ("bundle/signing failure", ["containment", "metadata", "signature", "continuity"]),
+            ("quarantine failure", ["quarantine"]),
+            ("success", [nil])
+        ]
+        for (outcome, failures) in outcomes {
+            for failure in failures {
+                let fixture = SelfTestTemporaryDirectory(prefix: "movebreak-stage-order")
+                do {
+                    try fixture.create()
+                    let directory = fixture.url.appendingPathComponent("stage", isDirectory: true)
+                    let result = Updater.runStagingFixture(directory: directory, failingAt: failure)
+                    let expected = failure.map { Array(steps.prefix(through: steps.firstIndex(of: $0)!)) }
+                        ?? steps
+                    let label = "staging \(outcome) at \(failure ?? "completion")"
+                    reporter.check("\(label) exact order and stop on failure", result.events == expected)
+                    reporter.check("\(label) cleanup exactly once or retain success",
+                                   result.cleanupCount == (failure == nil ? 0 : 1))
+                    reporter.check("\(label) outcome and content lifetime",
+                                   result.appURL == (failure == nil ? directory.appendingPathComponent("MoveBreak.app") : nil)
+                                   && FileManager.default.fileExists(atPath: directory.path) == (failure == nil)
+                                   && FileManager.default.fileExists(atPath: directory.appendingPathComponent("MoveBreak.app").path) == (failure == nil))
+                    try fixture.cleanup()
+                } catch {
+                    reporter.check("staging fixture setup/cleanup", false, detail: "\(error)")
+                }
+            }
+        }
+        return reporter.failureCount
+    }
+
     // MARK: - External Process and Pipe Lifecycle Cases
 
     private static func runProcessRunnerCases() -> Int {
@@ -1098,6 +1136,7 @@ enum UpdateSelfTests {
         print("")
         print("Updater download completion and timeout ownership")
         failures += runDownloadLifecycleCases()
+        failures += runStagingOrderCases()
         print("")
         print("Automatic update trust boundary, staging containment & code signature verification")
         failures += runUpdateTrustCases()
