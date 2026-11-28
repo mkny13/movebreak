@@ -444,6 +444,58 @@ according to the recorded comparison. No manual checks or unsupported criteria r
 for this bounded offline verification. Live Groundwork, GUI interaction and release
 deployment were not exercised; the conductor owns shipping and post-merge evidence.
 
+### Health pass #145 combined verification
+
+Verified 2026-11-28 UTC for [#152](https://github.com/mkny13/movebreak/issues/152)
+on combined source revision `a8537bd68951da57742f563dd9c02515c358eb9b`, with runtime and
+test sources unchanged during the three sequential checks. This evidence-only change leaves runtime,
+tests, assertions, thresholds, and the five-suite manifest unchanged.
+
+Each command below exited **0**, proving inclusion rather than relying on issue closure:
+
+```text
+git merge-base --is-ancestor c79ef079d18a79ef5dbf7afa89179eff65717e2d a8537bd68951da57742f563dd9c02515c358eb9b
+git merge-base --is-ancestor 7ccc00255afd42f9f6da94896026c396963de6c6 a8537bd68951da57742f563dd9c02515c358eb9b
+git merge-base --is-ancestor a8537bd68951da57742f563dd9c02515c358eb9b a8537bd68951da57742f563dd9c02515c358eb9b
+```
+
+| Child / merge | Named implementation and focused test evidence |
+|---|---|
+| #146 / [PR #151](https://github.com/mkny13/movebreak/pull/151), `a8537bd68951da57742f563dd9c02515c358eb9b` | [SelfTestSupport.swift](Sources/MoveBreak/SelfTestSupport.swift): `SelfTestOwnedDescriptor`, `SelfTestCapturePipe`, and `captureOutput` assign each pipe endpoint and saved standard descriptor one owner with lexical `defer` cleanup and idempotent close. [SecuritySelfTests.swift](Sources/MoveBreak/SecuritySelfTests.swift): `CaptureScenario`, `exerciseCapture`, and `runOutputCaptureOwnershipCases` cover successful capture, stderr-pipe creation failure, standard-descriptor duplication failure, stdout/stderr redirect failure, throwing body, and captured-stream read failure. Each scenario warms once, then runs 20 iterations in individual autorelease pools and requires exact before/after descriptor-count equality. Both redirect targets are attempted in every redirect iteration; duplication fails on stderr after stdout was saved, and read failure is injected at stdout. All six baseline checks and outcome/stream-restoration checks passed. |
+| #147 / [PR #150](https://github.com/mkny13/movebreak/pull/150), `7ccc00255afd42f9f6da94896026c396963de6c6` | [AppDelegate.swift](Sources/MoveBreak/AppDelegate.swift): `LaunchMode.init(arguments:)` selects normal, prompt demo, PT demo, or builder demo. [DetectionSelfTests.swift](Sources/MoveBreak/DetectionSelfTests.swift) `runLaunchModeCases` has seven rows: empty arguments, each of the three demo flags, PT over prompt, PT over builder, and prompt over builder. Every row runs forward and reversed (14 passing assertions). Inspection of the merge diff confirms `applicationDidFinishLaunching` retains common `setUpControlSurfaces` (status item, recovery/retry, notification observer, remote control) before the unsupported guard and `reportUnsupported` return. `presentDemo` retains 0.3-second main-queue presentation and callback wiring, without polling/updater startup; `startNormalRuntime` retains main-thread prompt dispatch, callbacks, polling, safe-install predicate, and updater start. Startup preservation is source/diff evidence, not a GUI execution claim. |
+| #148 / [PR #149](https://github.com/mkny13/movebreak/pull/149), `c79ef079d18a79ef5dbf7afa89179eff65717e2d` | [Updater.swift](Sources/MoveBreak/Updater.swift): four stages are `prepareSecureWorkspace`, `downloadAndValidateArchive`, `extractAndValidateBundle`, and `verifyTrustAndRemoveQuarantine`; private `downloadAndVerify(operations:)` defers failure cleanup and retains success. `productionStageOperations` supplies the fixed production trust checks. [UpdateSelfTests.swift](Sources/MoveBreak/UpdateSelfTests.swift) `runStagingOrderCases` uses `Updater.runStagingFixture` through the same orchestration. Six outcomes cover download, archive/digest, extraction/tree, bundle/signing, quarantine, and success: ten injected failure points plus success, each checking exact order/stop, cleanup once on failure or zero on success, returned URL, and actual directory/bundle lifetime (33 passing assertions). Expected order is prepare → download → archive → digest → extract → tree → removeArchive → containment → metadata → signature → continuity → quarantine. |
+
+Commands ran sequentially on that same source revision, with stdout, stderr, and exit codes
+captured separately in local ignored `build/verify-152/` files:
+
+| Command | Exit | Stderr / result |
+|---|---:|---|
+| `./scripts/build_app.sh` | 0 | Security/context/inventory/docs checks, compilation, self-test, packaging and ad-hoc signing passed. Stderr was exactly `MoveBreak.app: replacing existing signature` (44 bytes), the expected `codesign --force` diagnostic; no unexpected diagnostics. |
+| `./build/MoveBreak --self-test` | 0 | Empty stderr; 5 suites, 1,031 cases, 0 failures, 7.006s. |
+| `MOVEBREAK_HEALTH_RUNS=5 ./scripts/test_health.sh` | 0 | Empty stderr; 5/5 runs passed with the same ordered suite/case inventory and zero failures; no unexpected stderr or warning diagnostics. |
+
+Explicit self-test order matches [SelfTest.swift](Sources/MoveBreak/SelfTest.swift) and the
+unchanged health-script manifest:
+
+| Suite (in order) | Cases | Failures |
+|---|---:|---:|
+| detection | 94 | 0 |
+| security | 137 | 0 |
+| persistence | 506 | 0 |
+| update | 166 | 0 |
+| groundwork | 128 | 0 |
+| **Total** | **1,031** | **0** |
+
+Health run times were 7.067s, 7.251s, 7.108s, 6.868s, and 6.666s, each with
+1,031 cases. The unchanged watchdog was 120s; the relative limit was 26.201s
+(3 × baseline + 5s grace). Slowest suite: update, run 1, 5.010s.
+
+Scope is bounded offline evidence: injected descriptor failures, pure launch selection,
+source comparison of startup paths, and temporary staging fixtures. No GUI/Automation,
+live Groundwork or release calls, signed-release installation, credentials, or user data
+were exercised. No runtime/test changes or new tests were needed for this documentation-only
+verification. The conductor owns publishing the saved commit and post-merge evidence.
+
 ### Runtime boundary audit #126/#127
 
 Audited on 2026-11-13 UTC for [#127](https://github.com/mkny13/movebreak/issues/127) (part of
