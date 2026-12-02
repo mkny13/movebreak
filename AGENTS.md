@@ -72,3 +72,6 @@ To run self-test directly:
   preserved but no active Notion setup or request path remains.
 - This repo is dual-use (`accounts = ["personal", "work"]`). Git hosting operations must
   use the personal GitHub identity `mkny13`.
+
+## Finishing a task
+When you finish a build or any multi-step task, end your final message with a "Manual steps for the owner" section: a numbered list of anything Mike still has to do (commit, push, deploy, decide, test), or "None".
