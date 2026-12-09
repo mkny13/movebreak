@@ -620,6 +620,86 @@ enum GroundworkSelfTests {
                 confirmed?.completedItems.first?.actualDose
                     == GroundworkActualDose(sets: 2, reps: 8, holdSeconds: nil, side: "bilateral")
             )
+
+            let demo = Routines.demoGenerated.generatedRoutine!
+            let sharedWarning = demo.items[1].warnings[0]
+            let demoTracker = RoutineSessionTracker(routine: Routines.demoGenerated, startedAt: started)
+            reporter.check(
+                "item warning applies only when its item is checked",
+                demoTracker.requiredWarningIDs(checkedIDs: [demo.items[0].id]).isEmpty
+                    && demoTracker.requiredWarningIDs(checkedIDs: [demo.items[1].id]) == [sharedWarning.ruleID]
+            )
+            let partial = demoTracker.finish(
+                checkedIDs: [demo.items[0].id],
+                actualDoses: [demo.items[1].id: actual], warningReasons: [:]
+            )
+            reporter.check(
+                "partial completion excludes unchecked item and its supplied dose",
+                partial?.checkedItemIDs == [demo.items[0].id]
+                    && partial?.completedItems.map(\.itemID) == [demo.items[0].id]
+                    && partial?.warningOverrides.isEmpty == true
+            )
+            let routineWarning = GroundworkWarning(
+                ruleID: "routine-warning", message: "Routine warning",
+                rationale: "Fixture", source: "Fixture"
+            )
+            let authored = GroundworkRoutine(
+                id: demo.id, title: demo.title, durationMinutes: demo.durationMinutes,
+                locationID: demo.locationID, posture: demo.posture,
+                items: Array(demo.items.reversed()),
+                warnings: [routineWarning, sharedWarning]
+            )
+            let ordered = Routine(generated: authored, provenance: .cached, sourceLabel: "fixture")
+            reporter.check(
+                "generated shuffle preserves authored pause-before-walk order",
+                ordered.shuffledForSession().exercises.map(\.id) == authored.items.map(\.id)
+                    && ordered.exercises.map(\.treadmill) == [.pauseTreadmill, .walkSafe]
+            )
+            let orderedTracker = RoutineSessionTracker(routine: ordered, startedAt: started)
+            let warningID = sharedWarning.ruleID
+            reporter.check(
+                "warnings are absent for unchecked work and deduplicated in encounter order",
+                orderedTracker.requiredWarningIDs(checkedIDs: []).isEmpty
+                    && orderedTracker.requiredWarningIDs(checkedIDs: [authored.items[0].id])
+                        == [routineWarning.ruleID, warningID]
+            )
+            reporter.check(
+                "blank or missing warning reasons reject completion without consuming the session",
+                orderedTracker.finish(
+                    checkedIDs: Set(authored.items.map(\.id)), actualDoses: [:],
+                    warningReasons: [routineWarning.ruleID: " \n", warningID: "reason"]
+                ) == nil
+                    && orderedTracker.finish(
+                        checkedIDs: Set(authored.items.map(\.id)), actualDoses: [:],
+                        warningReasons: [routineWarning.ruleID: "reason"]
+                    ) == nil
+            )
+            let suppliedDose = GroundworkActualDose(sets: nil, reps: 3, holdSeconds: nil, side: nil)
+            let orderedCompletion = orderedTracker.finish(
+                checkedIDs: Set(authored.items.map(\.id) + ["unknown"]),
+                actualDoses: [authored.items[1].id: suppliedDose, "unknown": suppliedDose],
+                warningReasons: [routineWarning.ruleID: "  safe  ", warningID: "\n guided \n", "unused": "ignored"]
+            )
+            reporter.check(
+                "completion retains checked authored order, doses and trimmed required overrides only",
+                orderedCompletion?.checkedItemIDs == authored.items.map(\.id)
+                    && orderedCompletion?.completedItems.map(\.itemID) == authored.items.map(\.id)
+                    && orderedCompletion?.completedItems.first?.actualDose
+                        == GroundworkActualDose(sets: nil, reps: 4, holdSeconds: 3, side: "each_side")
+                    && orderedCompletion?.completedItems.last?.actualDose == suppliedDose
+                    && orderedCompletion?.warningOverrides.map(\.ruleID) == [routineWarning.ruleID, warningID]
+                    && orderedCompletion?.warningOverrides.map(\.reason) == ["safe", "guided"]
+            )
+            let uncheckedTracker = RoutineSessionTracker(routine: ordered, startedAt: started)
+            let unchecked = uncheckedTracker.finish(
+                checkedIDs: [], actualDoses: [authored.items[0].id: suppliedDose], warningReasons: [:]
+            )
+            reporter.check(
+                "unchecked items contribute no doses or warning overrides",
+                unchecked?.checkedItemIDs.isEmpty == true
+                    && unchecked?.completedItems.isEmpty == true
+                    && unchecked?.warningOverrides.isEmpty == true
+            )
         } catch {
             reporter.check("generated HUD domain fixture", false, detail: "\(error)")
         }
