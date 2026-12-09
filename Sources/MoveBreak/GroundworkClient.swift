@@ -187,7 +187,14 @@ final class GroundworkClient {
             return nil
         }
         request.httpMethod = "GET"
+        let gate = NSLock()
+        var delivered = false
         return transport.send(request) { data, response, error in
+            let first: Bool = gate.withLock {
+                defer { delivered = true }
+                return !delivered
+            }
+            guard first else { return }
             completion(Self.decode(data: data, response: response, error: error, as: GroundworkRoutineResponse.self) { value in
                 try value.validate()
             })
@@ -218,7 +225,14 @@ final class GroundworkClient {
             completion(.failure(.malformedResponse))
             return nil
         }
+        let gate = NSLock()
+        var delivered = false
         return transport.send(request) { data, response, error in
+            let first: Bool = gate.withLock {
+                defer { delivered = true }
+                return !delivered
+            }
+            guard first else { return }
             completion(Self.decode(data: data, response: response, error: error, as: GroundworkCompletionReceipt.self) { receipt in
                 guard receipt.schemaVersion == GroundworkSchema.version,
                       receipt.clientSessionID == payload.clientSessionID else {
