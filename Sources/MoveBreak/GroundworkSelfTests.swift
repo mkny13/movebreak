@@ -795,6 +795,454 @@ enum GroundworkSelfTests {
         return reporter.failureCount
     }
 
+    // MARK: Correctness scan matrix (issue #161) — offline, injected fixtures only.
+
+    private final class ScriptedTransport: GroundworkTransport {
+        enum Reply { case none, nonHTTP, http(Int, [String: String]) }
+        final class Handle: GroundworkRequestCancellation {
+            var cancelled = false
+            func cancel() { cancelled = true }
+        }
+        var handles: [Handle] = []
+        var completions: [(Data?, URLResponse?, Error?) -> Void] = []
+        var requests: [URLRequest] = []
+        func send(_ request: URLRequest, completion: @escaping (Data?, URLResponse?, Error?) -> Void) -> GroundworkRequestCancellation {
+            let handle = Handle()
+            handles.append(handle)
+            completions.append(completion)
+            requests.append(request)
+            return handle
+        }
+        func complete(_ index: Int, body: Data?, reply: Reply = .http(200, ["Content-Type": "application/json"]), error: Error? = nil) {
+            let url = requests[index].url!
+            let response: URLResponse?
+            switch reply {
+            case .none: response = nil
+            case .nonHTTP: response = URLResponse(url: url, mimeType: "application/json", expectedContentLength: 0, textEncodingName: nil)
+            case .http(let status, let headers):
+                response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)
+            }
+            completions[index](body, response, error)
+        }
+    }
+
+    private static func scriptedClient(_ transport: ScriptedTransport) throws -> GroundworkClient {
+        try GroundworkClient(baseURL: URL(string: "https://groundwork.example/")!, bearer: "SENTINEL_GROUNDWORK_TOKEN", transport: transport)
+    }
+
+    private static func runConfigurationBoundaryMatrix() -> Int {
+        let reporter = SelfTestReporter()
+        let accepted: [(String, String)] = [
+            ("https://GROUNDWORK.example", "https://groundwork.example:443"),
+            ("https://groundwork.example:443/", "https://groundwork.example:443"),
+            ("http://localhost:3000", "http://localhost:3000"),
+            ("http://127.0.0.1:3000", "http://127.0.0.1:3000"),
+        ]
+        for (raw, origin) in accepted {
+            let validated = URL(string: raw).flatMap(GroundworkSetup.validateBaseURL)
+            reporter.check("configuration boundaries: accept \(raw)",
+                           expected: origin, actual: validated.flatMap(GroundworkOrigin.init(url:))?.string ?? "rejected")
+            reporter.check("configuration boundaries: canonical root path \(raw)", validated?.path == "/" && validated?.host == validated?.host?.lowercased())
+        }
+        let rejected = [
+            "http://groundwork.example", "https://u" + "@groundwork.example", "https://groundwork.example/?q=1",
+            "https://groundwork.example/#f", "https://groundwork.example/api", "https://%67roundwork.example",
+            "https://groundwork.example:0", "https://groundwork.example:65536",
+        ]
+        for raw in rejected {
+            reporter.check("configuration boundaries: reject \(raw)", URL(string: raw).flatMap(GroundworkSetup.validateBaseURL) == nil)
+        }
+
+        let idCases: [(String, String, Bool)] = [
+            ("length 0", "", false), ("length 1", "a", true),
+            ("length 128", String(repeating: "a", count: 128), true),
+            ("length 129", String(repeating: "a", count: 129), false),
+            ("space", "a b", false), ("slash", "a/b", false),
+            ("non-ASCII symbol", "a→b", false),
+            ("non-ASCII letter [DEFECT PIN: accepted; spec expects rejection]", "caf\u{e9}", true),
+        ]
+        for (name, value, expected) in idCases {
+            reporter.check("configuration boundaries: location ID \(name)", expected: expected, actual: GroundworkSetup.validateLocationID(value))
+        }
+
+        let timeouts: [(String, TimeInterval, TimeInterval)] = [
+            ("nan", .nan, 10), ("+inf", .infinity, 10), ("-inf", -.infinity, 10),
+            ("-1", -1, 1), ("1", 1, 1), ("30", 30, 30), ("500", 500, 30),
+        ]
+        for (name, input, expected) in timeouts {
+            let value = try? GroundworkClient(baseURL: URL(string: "https://groundwork.example")!, bearer: "token", timeout: input, transport: ScriptedTransport()).timeout
+            reporter.check("configuration boundaries: client timeout \(name)", expected: expected, actual: value ?? -999)
+        }
+
+        let suiteName = "com.mike.movebreak.tests.groundwork.matrix.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            reporter.check("configuration boundaries: defaults fixture", false)
+            return reporter.failureCount
+        }
+        defaults.removePersistentDomain(forName: suiteName)
+        let backend = KeychainBackend()
+        Preferences.withDefaults(defaults) {
+            Keychain.withBackend(backend) {
+                Preferences.groundworkBaseURL = URL(string: "https://prior.example/")
+                Preferences.groundworkLocationID = "prior"
+                Preferences.groundworkDurationMinutes = 9
+                let setupEntry = GroundworkSetup.execute
+                func setup(_ url: String, _ location: String, _ duration: String) -> Int32 {
+                    setupEntry({ url }, { location }, { duration }, { _ in "SENTINEL_MATRIX_TOKEN" })
+                }
+                func attempt(_ url: String, _ location: String, _ duration: String) -> Int32 {
+                    var code: Int32 = -1
+                    _ = try? SelfTestSupport.captureOutput {
+                        code = setup(url, location, duration)
+                    }
+                    return code
+                }
+                let invalid: [(String, String, String, String)] = [
+                    ("production HTTP", "http://groundwork.example", "office", "5"),
+                    ("location length 0", "https://groundwork.example", "", "5"),
+                    ("location length 129", "https://groundwork.example", String(repeating: "a", count: 129), "5"),
+                    ("location slash", "https://groundwork.example", "a/b", "5"),
+                    ("duration 0", "https://groundwork.example", "office", "0"),
+                    ("duration 31", "https://groundwork.example", "office", "31"),
+                    ("duration empty", "https://groundwork.example", "office", ""),
+                    ("duration 1.5", "https://groundwork.example", "office", "1.5"),
+                ]
+                for (name, url, location, duration) in invalid {
+                    let code = attempt(url, location, duration)
+                    reporter.check("configuration boundaries: invalid setup \(name) writes nothing",
+                                   code == 1 && backend.values.isEmpty
+                                   && Preferences.groundworkLocationID == "prior" && Preferences.groundworkDurationMinutes == 9
+                                   && Preferences.groundworkBaseURL?.host == "prior.example")
+                }
+                for duration in ["1", "30"] {
+                    reporter.check("configuration boundaries: setup duration \(duration) accepted",
+                                   attempt("https://groundwork.example", "office", duration) == 0
+                                   && Preferences.groundworkDurationMinutes == Int(duration))
+                }
+            }
+        }
+        defaults.removePersistentDomain(forName: suiteName)
+        return reporter.failureCount
+    }
+
+    private static func fetch(_ transport: ScriptedTransport, body: Data?, reply: ScriptedTransport.Reply = .http(200, ["Content-Type": "application/json"]), error: Error? = nil) -> Result<GroundworkRoutineResponse, GroundworkClientError>? {
+        var result: Result<GroundworkRoutineResponse, GroundworkClientError>?
+        guard let api = try? scriptedClient(transport) else { return nil }
+        _ = api.fetchRoutine(locationID: "office", durationMinutes: 5) { result = $0 }
+        transport.complete(transport.requests.count - 1, body: body, reply: reply, error: error)
+        return result
+    }
+
+    private static func describe(_ result: Result<GroundworkRoutineResponse, GroundworkClientError>?) -> String {
+        switch result {
+        case .none: return "no-callback"
+        case .success(let value): return value.routine == nil ? "success-empty" : "success"
+        case .failure(let error): return "\(error)"
+        }
+    }
+
+    private static func mutatedFixture(_ change: (inout [String: Any]) -> Void) -> Data {
+        var object = (try! JSONSerialization.jsonObject(with: Data(responseJSON.utf8))) as! [String: Any]
+        change(&object)
+        return try! JSONSerialization.data(withJSONObject: object)
+    }
+
+    private static func mutateRoutine(_ change: @escaping (inout [String: Any]) -> Void) -> Data {
+        mutatedFixture { top in
+            var routine = top["routine"] as! [String: Any]
+            change(&routine)
+            top["routine"] = routine
+        }
+    }
+
+    private static func mutateItem(_ change: @escaping (inout [String: Any]) -> Void) -> Data {
+        mutateRoutine { routine in
+            var items = routine["items"] as! [[String: Any]]
+            change(&items[0])
+            routine["items"] = items
+        }
+    }
+
+    private static func runWireShapeMatrix() -> Int {
+        let reporter = SelfTestReporter()
+        let malformed = "malformedResponse"
+        let cases: [(String, Data, String)] = [
+            ("omit schemaVersion", mutatedFixture { $0.removeValue(forKey: "schemaVersion") }, malformed),
+            ("omit generatedAt", mutatedFixture { $0.removeValue(forKey: "generatedAt") }, malformed),
+            ("omit routine [DEFECT PIN: decodes as valid empty; spec expects malformed]", mutatedFixture { $0.removeValue(forKey: "routine") }, "success-empty"),
+            ("unknown top-level field", mutatedFixture { $0["futureField"] = ["x": 1] }, "success"),
+            ("empty routine id", mutateRoutine { $0["id"] = "" }, malformed),
+            ("empty item id", mutateItem { $0["id"] = "" }, malformed),
+            ("empty cue", mutateItem { $0["cues"] = [""] }, malformed),
+            ("empty inclusion reason", mutateItem { $0["inclusionReasons"] = [""] }, malformed),
+            ("empty warning message", mutateItem { item in
+                var warnings = item["warnings"] as! [[String: Any]]
+                warnings[0]["message"] = ""
+                item["warnings"] = warnings
+            }, malformed),
+            ("wrong scalar type", mutateRoutine { $0["durationMinutes"] = "5" }, malformed),
+            ("invalid timestamp", mutatedFixture { $0["generatedAt"] = "yesterday" }, malformed),
+            ("malformed JSON", Data("{\"schemaVersion\":".utf8), malformed),
+            ("schema version 2", mutatedFixture { $0["schemaVersion"] = 2 }, "unsupportedSchema(2)"),
+            ("version-1 null routine", mutatedFixture { $0["routine"] = NSNull() }, "success-empty"),
+        ]
+        for (name, body, expected) in cases {
+            reporter.check("wire-shape validation: \(name)", expected: expected, actual: describe(fetch(ScriptedTransport(), body: body)))
+        }
+        // Forward-compatible field must not disturb known values.
+        if case .success(let value)? = fetch(ScriptedTransport(), body: mutatedFixture { $0["futureField"] = 1 }) {
+            reporter.check("wire-shape validation: unknown field keeps known values",
+                           value.routine?.id == "routine-42" && value.routine?.items.first?.cues == ["Rise slowly", "Keep pressure even"])
+        } else { reporter.check("wire-shape validation: unknown field keeps known values", false) }
+        return reporter.failureCount
+    }
+
+    private static func runResponseClassificationMatrix() -> Int {
+        let reporter = SelfTestReporter()
+        let json = ["Content-Type": "application/json"]
+        let valid = Data(responseJSON.utf8)
+        struct Case { let name: String; let body: Data?; let reply: ScriptedTransport.Reply; let error: Error?; let expected: String }
+        var cases: [Case] = [
+            Case(name: "no URLResponse", body: valid, reply: .none, error: nil, expected: "malformedResponse"),
+            Case(name: "non-HTTP response", body: valid, reply: .nonHTTP, error: nil, expected: "malformedResponse"),
+            Case(name: "200 valid", body: valid, reply: .http(200, json), error: nil, expected: "success"),
+            Case(name: "204 no body", body: nil, reply: .http(204, json), error: nil, expected: "malformedResponse"),
+            Case(name: "200 nil body", body: nil, reply: .http(200, json), error: nil, expected: "malformedResponse"),
+            Case(name: "200 zero-byte body", body: Data(), reply: .http(200, json), error: nil, expected: "malformedResponse"),
+            Case(name: "200 missing Content-Type", body: valid, reply: .http(200, [:]), error: nil, expected: "malformedResponse"),
+            Case(name: "200 text/plain", body: valid, reply: .http(200, ["Content-Type": "text/plain"]), error: nil, expected: "malformedResponse"),
+            Case(name: "URLError.cancelled", body: nil, reply: .none, error: URLError(.cancelled), expected: "cancelled"),
+            Case(name: "URLError.timedOut", body: nil, reply: .none, error: URLError(.timedOut), expected: "timedOut"),
+            Case(name: "other URLError", body: nil, reply: .none, error: URLError(.cannotFindHost), expected: "retryable(status: nil, retryAfter: nil)"),
+            Case(name: "non-URL error", body: nil, reply: .none, error: NSError(domain: "fixture", code: 1), expected: "retryable(status: nil, retryAfter: nil)"),
+        ]
+        for status in [400, 401, 403, 408, 425, 429, 500, 599, 600] {
+            let expected: String
+            switch status {
+            case 401, 403: expected = "authentication"
+            case 408, 425, 429, 500, 599: expected = "retryable(status: Optional(\(status)), retryAfter: nil)"
+            default: expected = "permanent(status: \(status))"
+            }
+            cases.append(Case(name: "status \(status)", body: valid, reply: .http(status, json), error: nil, expected: expected))
+        }
+        for item in cases {
+            reporter.check("response classification: \(item.name)", expected: item.expected,
+                           actual: describe(fetch(ScriptedTransport(), body: item.body, reply: item.reply, error: item.error)))
+        }
+        let transport = ScriptedTransport()
+        _ = fetch(transport, body: valid)
+        let request = transport.requests[0]
+        reporter.check("response classification: request headers and method",
+                       request.httpMethod == "GET" && request.httpBody == nil
+                       && request.value(forHTTPHeaderField: "Accept") == "application/json"
+                       && request.value(forHTTPHeaderField: "Authorization") == "Bearer SENTINEL_GROUNDWORK_TOKEN")
+        return reporter.failureCount
+    }
+
+    private static func titled(_ title: String) -> Data {
+        Data(responseJSON.replacingOccurrences(of: "Desk reset", with: title).utf8)
+    }
+
+    private static func runCancellationLateCallbackMatrix() -> Int {
+        let reporter = SelfTestReporter()
+        let suiteName = "com.mike.movebreak.tests.provider.matrix.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            reporter.check("cancellation/late callback: defaults fixture", false)
+            return reporter.failureCount
+        }
+        defaults.removePersistentDomain(forName: suiteName)
+        let fixture = SelfTestTemporaryDirectory(prefix: "movebreak-provider-matrix")
+        Preferences.withDefaults(defaults) {
+            Preferences.groundworkLocationID = "office"
+            Preferences.groundworkDurationMinutes = 5
+            do {
+                try fixture.create()
+                let origin = GroundworkOrigin(url: URL(string: "https://groundwork.example")!)!
+                func makeProvider(_ name: String, _ transports: [ScriptedTransport]) throws -> (GroundworkRoutineProvider, GroundworkRoutineCache) {
+                    var clients = try transports.map(scriptedClient)
+                    let cache = GroundworkRoutineCache(directoryURL: fixture.url.appendingPathComponent(name))
+                    return (GroundworkRoutineProvider(cache: cache, clientFactory: { clients.removeFirst() }), cache)
+                }
+                func title(_ cache: GroundworkRoutineCache) -> String {
+                    if case .found(let cached) = cache.load(origin: origin, locationID: "office", durationMinutes: 5) {
+                        return cached.response.routine?.title ?? "none"
+                    }
+                    return "no-cache"
+                }
+
+                // Cancel immediately after requestOffer, then complete the callback late.
+                let t1 = ScriptedTransport()
+                let (p1, c1) = try makeProvider("immediate", [t1])
+                var delivered1: [String] = []
+                _ = p1.requestOffer(localRoutines: []) { _, state in if case .generated(let r) = state { delivered1.append(r.title) } }
+                p1.cancel()
+                reporter.check("cancellation/late callback: immediate cancel reaches transport", t1.handles.first?.cancelled == true)
+                t1.complete(0, body: titled("Late"))
+                reporter.check("cancellation/late callback: cancelled late callback is not delivered", delivered1.isEmpty)
+                reporter.check("cancellation/late callback: cancelled late callback mutates cache [DEFECT PIN: spec expects no-cache]", title(c1) == "Late")
+
+                // Cancel while the response is pending, after confirming nothing was delivered early.
+                let t2 = ScriptedTransport()
+                let (p2, _) = try makeProvider("pending", [t2])
+                var delivered2 = 0
+                _ = p2.requestOffer(localRoutines: []) { _, _ in delivered2 += 1 }
+                reporter.check("cancellation/late callback: pending request not delivered early", delivered2 == 0 && t2.handles[0].cancelled == false)
+                p2.cancel()
+                reporter.check("cancellation/late callback: pending cancel reaches transport", t2.handles[0].cancelled)
+                t2.complete(0, body: titled("Late"))
+                reporter.check("cancellation/late callback: pending cancel suppresses delivery", delivered2 == 0)
+
+                // Superseded first request completes BEFORE the replacement.
+                let a1 = ScriptedTransport(), a2 = ScriptedTransport()
+                let (pa, ca) = try makeProvider("before", [a1, a2])
+                var deliveredA: [String] = []
+                _ = pa.requestOffer(localRoutines: []) { _, s in if case .generated(let r) = s { deliveredA.append(r.title) } }
+                _ = pa.requestOffer(localRoutines: []) { _, s in if case .generated(let r) = s { deliveredA.append(r.title) } }
+                reporter.check("cancellation/late callback: supersede cancels first transport only", a1.handles[0].cancelled && !a2.handles[0].cancelled)
+                a1.complete(0, body: titled("Stale"))
+                reporter.check("cancellation/late callback: stale-before delivers nothing", deliveredA.isEmpty)
+                a2.complete(0, body: titled("Current"))
+                reporter.check("cancellation/late callback: current delivers exactly once", deliveredA == ["Current"])
+                reporter.check("cancellation/late callback: cache holds current generation (stale-before)", expected: "Current", actual: title(ca))
+
+                // Superseded first request completes AFTER the replacement.
+                let b1 = ScriptedTransport(), b2 = ScriptedTransport()
+                let (pb, cb) = try makeProvider("after", [b1, b2])
+                var deliveredB: [String] = []
+                _ = pb.requestOffer(localRoutines: []) { _, s in if case .generated(let r) = s { deliveredB.append(r.title) } }
+                _ = pb.requestOffer(localRoutines: []) { _, s in if case .generated(let r) = s { deliveredB.append(r.title) } }
+                b2.complete(0, body: titled("Current"))
+                b1.complete(0, body: titled("Stale"))
+                reporter.check("cancellation/late callback: stale-after delivers only current once", deliveredB == ["Current"])
+                reporter.check("cancellation/late callback: stale-after overwrites cache [DEFECT PIN: spec expects Current]", expected: "Stale", actual: title(cb))
+                try fixture.cleanup()
+            } catch {
+                reporter.check("cancellation/late callback fixtures", false, detail: "\(error)")
+                try? fixture.cleanup()
+            }
+        }
+        defaults.removePersistentDomain(forName: suiteName)
+        return reporter.failureCount
+    }
+
+    private static func runCacheProviderStateMatrix() -> Int {
+        let reporter = SelfTestReporter()
+        let suiteName = "com.mike.movebreak.tests.cachestate.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            reporter.check("cache/provider state selection: defaults fixture", false)
+            return reporter.failureCount
+        }
+        defaults.removePersistentDomain(forName: suiteName)
+        let fixture = SelfTestTemporaryDirectory(prefix: "movebreak-cachestate")
+        Preferences.withDefaults(defaults) {
+            Preferences.groundworkLocationID = "office"
+            Preferences.groundworkDurationMinutes = 5
+            do {
+                try fixture.create()
+                let origin = GroundworkOrigin(url: URL(string: "https://groundwork.example")!)!
+                let oldDate = Date(timeIntervalSince1970: 1_000_000_000)
+                enum Net { case live, empty, unconfigured, auth, retry, malformed }
+                enum Seed { case absent, corrupt, old }
+                func seeded(_ name: String, _ seed: Seed) throws -> GroundworkRoutineCache {
+                    let cache = GroundworkRoutineCache(directoryURL: fixture.url.appendingPathComponent(name))
+                    guard seed != .absent else { return cache }
+                    let cached = try GroundworkCoding.decoder().decode(GroundworkRoutineResponse.self, from: titled("Cached desk reset"))
+                    try cache.store(cached, origin: origin, locationID: "office", durationMinutes: 5, cachedAt: oldDate)
+                    if seed == .corrupt {
+                        let file = try FileManager.default.contentsOfDirectory(at: cache.directoryURL, includingPropertiesForKeys: nil).first!
+                        try Data("corrupt".utf8).write(to: file)
+                    }
+                    return cache
+                }
+                func lookup(_ cache: GroundworkRoutineCache) -> String {
+                    switch cache.load(origin: origin, locationID: "office", durationMinutes: 5) {
+                    case .missing: return "missing"
+                    case .corrupt: return "corrupt"
+                    case .found(let value): return "found:\(value.response.routine?.title ?? "-")@\(Int(value.cachedAt.timeIntervalSince1970))"
+                    }
+                }
+                func availability(_ value: GroundworkRoutineAvailability) -> String {
+                    switch value {
+                    case .unconfigured: return "unconfigured"
+                    case .live(let r): return "live:\(r.routine?.title ?? "-")"
+                    case .validEmpty: return "validEmpty"
+                    case .authFailed: return "authFailed"
+                    case .unavailable(let c): return "unavailable:\(c?.response.routine?.title ?? "none")"
+                    case .malformed(let c): return "malformed:\(c?.response.routine?.title ?? "none")"
+                    case .bundledDefaults: return "bundledDefaults"
+                    }
+                }
+                func offer(_ state: RoutineOfferState?) -> String {
+                    switch state {
+                    case .none: return "no-delivery"
+                    case .generated(let r): return "generated:\(r.provenance.rawValue):\(r.title):\(r.sourceLabel ?? "")"
+                    case .local: return "local"
+                    case .empty: return "empty"
+                    case .error(let message, _, _): return "error:\(message)"
+                    }
+                }
+                let oldLabel = "Offline copy from 2001-09-09T01:46:40Z — not revalidated"
+                let table: [(String, Seed, Net, String, String, String)] = [
+                    ("absent + outage", .absent, .retry, "missing", "bundledDefaults", "local"),
+                    ("corrupt + outage", .corrupt, .retry, "corrupt", "bundledDefaults", "local"),
+                    ("old nonempty cache + outage", .old, .retry, "found:Cached desk reset@1000000000", "unavailable:Cached desk reset", "generated:cached:Cached desk reset:\(oldLabel)"),
+                    ("old cache + live empty", .old, .empty, "found:Cached desk reset@1000000000", "validEmpty", "empty"),
+                    ("old cache + live replacement", .old, .live, "found:New desk reset@", "live:New desk reset", "generated:live:New desk reset:Generated now by Groundwork"),
+                    ("absent + live", .absent, .live, "found:New desk reset@", "live:New desk reset", "generated:live:New desk reset:Generated now by Groundwork"),
+                    ("corrupt + live keeps corrupt file", .corrupt, .live, "corrupt", "live:New desk reset", "generated:live:New desk reset:Generated now by Groundwork"),
+                    ("unconfigured client", .old, .unconfigured, "found:Cached desk reset@1000000000", "unconfigured", "local"),
+                    ("authentication failure with cache", .old, .auth, "found:Cached desk reset@1000000000", "authFailed", "error:Groundwork authentication failed."),
+                    ("malformed without cache", .absent, .malformed, "missing", "malformed:none", "error:Groundwork returned an unreadable routine."),
+                    ("malformed with cache", .old, .malformed, "found:Cached desk reset@1000000000", "malformed:Cached desk reset", "generated:cached:Cached desk reset:\(oldLabel)"),
+                ]
+                for (index, row) in table.enumerated() {
+                    let (name, seed, net, expectedLookup, expectedAvailability, expectedOffer) = row
+                    let result: Result<GroundworkRoutineResponse, GroundworkClientError>?
+                    let decode = { (data: Data) in try! GroundworkCoding.decoder().decode(GroundworkRoutineResponse.self, from: data) }
+                    switch net {
+                    case .live: result = .success(decode(titled("New desk reset")))
+                    case .empty: result = .success(decode(Data("{\"schemaVersion\":1,\"generatedAt\":\"2026-09-17T14:30:00.000Z\",\"routine\":null}".utf8)))
+                    case .unconfigured: result = nil
+                    case .auth: result = .failure(.authentication)
+                    case .retry: result = .failure(.retryable(status: 503))
+                    case .malformed: result = .failure(.malformedResponse)
+                    }
+                    let direct = try seeded("direct-\(index)", seed)
+                    let resolved = direct.resolve(result: result, origin: net == .unconfigured ? nil : origin,
+                                                  locationID: "office", durationMinutes: 5, localRoutines: [])
+                    reporter.check("cache/provider state selection: \(name) availability", expected: expectedAvailability, actual: availability(resolved))
+
+                    let providerCache = try seeded("provider-\(index)", seed)
+                    let transport = ScriptedTransport()
+                    var delivered: RoutineOfferState?
+                    let provider = GroundworkRoutineProvider(cache: providerCache,
+                                                             clientFactory: { net == .unconfigured ? nil : try scriptedClient(transport) })
+                    _ = provider.requestOffer(localRoutines: []) { _, state in delivered = state }
+                    if net != .unconfigured {
+                        switch net {
+                        case .live: transport.complete(0, body: titled("New desk reset"))
+                        case .empty: transport.complete(0, body: Data("{\"schemaVersion\":1,\"generatedAt\":\"2026-09-17T14:30:00.000Z\",\"routine\":null}".utf8))
+                        case .auth: transport.complete(0, body: nil, reply: .http(401, [:]))
+                        case .retry: transport.complete(0, body: nil, reply: .http(503, [:]))
+                        default: transport.complete(0, body: Data("{bad".utf8))
+                        }
+                    }
+                    reporter.check("cache/provider state selection: \(name) offer", expected: expectedOffer, actual: offer(delivered))
+                    let actualLookup = lookup(providerCache)
+                    reporter.check("cache/provider state selection: \(name) lookup",
+                                   actualLookup.hasPrefix(expectedLookup) || actualLookup == expectedLookup,
+                                   detail: "expected \(expectedLookup), got \(actualLookup)")
+                }
+                try fixture.cleanup()
+            } catch {
+                reporter.check("cache/provider state fixtures", false, detail: "\(error)")
+                try? fixture.cleanup()
+            }
+        }
+        defaults.removePersistentDomain(forName: suiteName)
+        return reporter.failureCount
+    }
+
     static func run() -> Int {
         var failures = 0
         print("Groundwork v1 contract, transport failures & redirect boundary")
@@ -814,6 +1262,13 @@ enum GroundworkSelfTests {
         print("")
         print("Groundwork setup, URL policy & Keychain origin isolation")
         failures += runSetupCases()
+        print("")
+        print("Groundwork correctness scan matrix (offline)")
+        failures += runConfigurationBoundaryMatrix()
+        failures += runWireShapeMatrix()
+        failures += runResponseClassificationMatrix()
+        failures += runCancellationLateCallbackMatrix()
+        failures += runCacheProviderStateMatrix()
         return failures
     }
 }
