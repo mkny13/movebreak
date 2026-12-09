@@ -668,6 +668,8 @@ enum DetectionSelfTests {
 
     // MARK: - Scan Boundary Matrix (#159)
 
+    // Scan result (#159): no product defects were verified in the reviewed detection
+    // pipeline and session boundaries.
     private static func runBoundaryMatrixCases() -> Int {
         let reporter = SelfTestReporter()
 
