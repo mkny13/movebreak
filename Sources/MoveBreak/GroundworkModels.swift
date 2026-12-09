@@ -292,6 +292,11 @@ struct GroundworkActualDose: Codable, Equatable {
         try container.encode(side, forKey: .side)
     }
 
+    var hasMeasurement: Bool {
+        sets != nil || reps != nil || holdSeconds != nil
+            || side?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+
     func validate() throws {
         for value in [sets, reps, holdSeconds].compactMap({ $0 }) where value < 0 {
             throw GroundworkModelError.invalid("actual dose values must be nonnegative")
@@ -355,6 +360,11 @@ struct GroundworkCompletionRequest: Codable, Equatable {
             throw GroundworkModelError.invalid("completed items must match checked item IDs in order")
         }
         try completedItems.forEach { try $0.actualDose.validate() }
+        if provenance != .local {
+            for item in completedItems where !item.actualDose.hasMeasurement {
+                throw GroundworkModelError.invalid("generated routine actual dose must contain a measurement or side")
+            }
+        }
         for override in warningOverrides {
             try requireNonempty([override.ruleID, override.reason], label: "warning override")
         }
