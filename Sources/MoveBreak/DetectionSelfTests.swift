@@ -379,6 +379,86 @@ enum DetectionSelfTests {
         return reporter.failureCount
     }
 
+    private static func runRoutineBoundaryCases() -> Int {
+        let reporter = SelfTestReporter()
+        let suiteName = "com.mike.movebreak.tests.routines.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            reporter.check("routine defaults fixture", false)
+            return reporter.failureCount
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.removePersistentDomain(forName: suiteName)
+
+        reporter.check("absent routines use seeds", RoutineStore(defaults: defaults).routines == RoutineStore.defaultSeeds)
+        let corrupt = Data("{not json".utf8)
+        defaults.set(corrupt, forKey: "savedRoutines")
+        reporter.check(
+            "undecodable routines use seeds without overwriting stored data",
+            RoutineStore(defaults: defaults).routines == RoutineStore.defaultSeeds
+                && defaults.data(forKey: "savedRoutines") == corrupt
+        )
+        defaults.set(Data("[]".utf8), forKey: "savedRoutines")
+        let store = RoutineStore(defaults: defaults)
+        reporter.check("saved empty list stays empty after reload", store.routines.isEmpty && RoutineStore(defaults: defaults).routines.isEmpty)
+
+        let empty = store.addRoutine(named: "Empty")
+        reporter.check("empty routine persists but is not offered", RoutineStore(defaults: defaults).routines == [empty] && store.resolvedRoutines.isEmpty)
+        let first = ExerciseCatalog.jawAndTMJ[0]
+        let second = ExerciseCatalog.sciatic[0]
+        let saved = SavedRoutine(id: "mixed", name: "Mixed", exerciseIDs: [second.id, "missing-id", first.id])
+        let resolved = store.routine(for: saved)
+        reporter.check(
+            "resolution skips missing IDs and retains pick and first-seen area order",
+            resolved?.exercises.map(\.id) == [second.id, first.id]
+                && resolved?.subtitle == "\(second.area) · \(first.area)"
+                && resolved?.estimatedMinutes == RoutineStore.estimatedMinutes(forExerciseCount: 2)
+                && store.routine(for: SavedRoutine(id: "missing", name: "Missing", exerciseIDs: ["missing-id"])) == nil
+        )
+        let duplicates = Routine(key: "duplicates", title: "Duplicates", subtitle: "", estimatedMinutes: 1, exercises: [first, first])
+        let duplicateCompletion = RoutineSessionTracker(routine: duplicates).finish(
+            checkedIDs: [first.id], actualDoses: [:], warningReasons: [:]
+        )
+        do {
+            try duplicateCompletion?.request.validate()
+            reporter.check("duplicate snapshot IDs are rejected by completion validation", false)
+        } catch {
+            reporter.check("duplicate snapshot IDs are rejected by completion validation", duplicateCompletion != nil)
+        }
+        store.setExercise(first.id, included: true, in: empty.id)
+        store.setExercise(first.id, included: true, in: empty.id)
+        reporter.check("repeated picker inclusion does not duplicate IDs", store.routines[0].exerciseIDs == [first.id])
+        store.setExercise(first.id, included: false, in: empty.id)
+        reporter.check("picker removal restores empty routine", store.routines[0].exerciseIDs.isEmpty && store.resolvedRoutines.isEmpty)
+
+        let catalog = ExerciseCatalog.all
+        let grouped = ExerciseCatalog.groupedByArea
+        var firstAreas: [String] = []
+        for exercise in catalog where !firstAreas.contains(exercise.area) { firstAreas.append(exercise.area) }
+        reporter.check(
+            "catalog grouping preserves area and within-area first appearance",
+            grouped.map(\.area) == firstAreas
+                && grouped.allSatisfy { group in
+                    group.exercises.map(\.id) == catalog.filter { $0.area == group.area }.map(\.id)
+                }
+        )
+
+        let walk = ExerciseCatalog.shoulders[0]
+        let pause = ExerciseCatalog.shoulders[4]
+        for exercises in [[], [walk], [pause], [pause, walk, first, pause]] {
+            let routine = Routine(key: "order", title: "Order", subtitle: "", estimatedMinutes: 1, exercises: exercises)
+            let shuffled = routine.shuffledForSession().exercises
+            let tags = shuffled.map(\.treadmill)
+            let walkCount = exercises.filter { $0.treadmill == .walkSafe }.count
+            reporter.check(
+                "local shuffle partitions \(exercises.count) picks without loss",
+                shuffled.map(\.id).sorted() == exercises.map(\.id).sorted()
+                    && tags.prefix(walkCount).allSatisfy { $0 == .walkSafe }
+                    && tags.dropFirst(walkCount).allSatisfy { $0 == .pauseTreadmill }
+            )
+        }
+        return reporter.failureCount
+    }
+
     // MARK: - Cross-Browser Precedence Cases
 
     private static func runCrossBrowserPrecedenceCases() -> Int {
@@ -831,6 +911,7 @@ enum DetectionSelfTests {
         print("")
         print("Exercise catalog + default routines")
         failures += runCatalogCases()
+        failures += runRoutineBoundaryCases()
         print("")
         print("Cross-browser meeting precedence")
         failures += runCrossBrowserPrecedenceCases()
