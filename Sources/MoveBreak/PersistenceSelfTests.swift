@@ -691,6 +691,43 @@ enum PersistenceSelfTests {
                 load(outbox)?.items.isEmpty == true && load(outbox)?.delivered.count == 1
                     && transport.requests.count == 1)
         }
+
+        // Late callback for delivered A must not clear the single-flight guard of in-flight B.
+        let fixtureB = SelfTestTemporaryDirectory(prefix: "movebreak-late-callback")
+        defer { try? fixtureB.cleanup() }
+        let queueB = DispatchQueue(label: "test.late-callback.outbox")
+        let heldB = HeldTransport()
+        let outboxB = GroundworkOutbox(supportDir: fixtureB.url, queue: queueB,
+            currentOrigin: { originA }, clientFactory: { origin in
+                try GroundworkClient(baseURL: origin.url!, bearer: "fixture", transport: heldB)
+            })
+        let first = completion()
+        let second = completion()
+        outboxB.enqueue(SessionRecord(completion: first, destination: originA)) { _ in }
+        queueB.sync {}
+        reporter.check("Late callback: A is sent once", heldB.requests.count == 1)
+        if heldB.requests.count == 1 {
+            heldB.respond(0, status: 200, data: receipt(for: first.request),
+                headers: ["Content-Type": "application/json"])
+            queueB.sync {}
+            outboxB.enqueue(SessionRecord(completion: second, destination: originA)) { _ in }
+            queueB.sync {}
+            reporter.check("Late callback: B is in flight", heldB.requests.count == 2)
+            heldB.respond(0, status: 503)
+            queueB.sync {}
+            outboxB.drain()
+            queueB.sync {}
+            reporter.check("Stale callback does not allow a duplicate request for in-flight B",
+                heldB.requests.count == 2)
+            if heldB.requests.count == 2 {
+                heldB.respond(1, status: 200, data: receipt(for: second.request),
+                    headers: ["Content-Type": "application/json"])
+                queueB.sync {}
+                reporter.check("B delivers once after stale callback",
+                    load(outboxB)?.items.isEmpty == true && load(outboxB)?.delivered.count == 2
+                        && heldB.requests.count == 2)
+            }
+        }
         return reporter.failureCount
     }
 

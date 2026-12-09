@@ -76,7 +76,7 @@ final class GroundworkOutbox {
     private let clientFactory: ClientFactory
     private let statusLock = NSLock()
     private var cachedStatus = GroundworkOutboxStatus()
-    private var isSending = false
+    private var activeAttemptID: UUID?
     private var scheduledGeneration: UInt = 0
 
     init(
@@ -226,7 +226,7 @@ final class GroundworkOutbox {
     }
 
     private func drainOnQueue() {
-        guard !isSending else { return }
+        guard activeAttemptID == nil else { return }
         let document: GroundworkOutboxDocument
         do { document = try readDocument() } catch {
             report("drain", error: error)
@@ -256,17 +256,22 @@ final class GroundworkOutbox {
             pause(index: index, document: document, failure: "Groundwork credentials are unavailable for \(destination.string).")
             return
         }
-        isSending = true
+        let attemptID = UUID()
+        activeAttemptID = attemptID
         client.postCompletion(item.request) { [weak self] result in
-            self?.queue.async { self?.handle(result, clientSessionID: item.request.clientSessionID) }
+            self?.queue.async {
+                self?.handle(result, clientSessionID: item.request.clientSessionID, attemptID: attemptID)
+            }
         }
     }
 
     private func handle(
         _ result: Result<GroundworkCompletionReceipt, GroundworkClientError>,
-        clientSessionID: UUID
+        clientSessionID: UUID,
+        attemptID: UUID
     ) {
-        isSending = false
+        guard attemptID == activeAttemptID else { return }
+        activeAttemptID = nil
         do {
             var document = try readDocument()
             guard let index = document.items.firstIndex(where: {
