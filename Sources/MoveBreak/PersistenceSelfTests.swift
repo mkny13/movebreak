@@ -585,8 +585,267 @@ enum PersistenceSelfTests {
         return reporter.failureCount
     }
 
+
+    /// Explicit callback control keeps race fixtures independent of network and wall-clock delays.
+    private final class HeldTransport: GroundworkTransport {
+        var callbacks: [(Data?, URLResponse?, Error?) -> Void] = []
+        var requests: [URLRequest] = []
+        func send(_ request: URLRequest,
+                  completion: @escaping (Data?, URLResponse?, Error?) -> Void) -> GroundworkRequestCancellation {
+            requests.append(request)
+            callbacks.append(completion)
+            return NoopCancellation()
+        }
+        func respond(_ index: Int, status: Int, data: Data = Data(), headers: [String: String] = [:]) {
+            callbacks[index](data, HTTPURLResponse(url: requests[index].url!, statusCode: status,
+                httpVersion: nil, headerFields: headers), nil)
+        }
+    }
+
+    private static func runInputMatrixCases() -> Int {
+        let reporter = SelfTestReporter()
+        let fixture = SelfTestTemporaryDirectory(prefix: "movebreak-input-matrix")
+        defer { try? fixture.cleanup() }
+        do {
+            let logger = SessionLogger(supportDir: fixture.url, currentOrigin: { nil })
+            let store = try PrivateFileStore(directoryURL: fixture.url)
+            reporter.check("Missing history is empty", try logger.readHistory().isEmpty)
+            for bytes in [Data(), Data("\n\n".utf8)] {
+                try store.replace(bytes, at: logger.logFile.lastPathComponent)
+                reporter.check("Empty JSONL lines are ignored", try logger.readHistory().isEmpty)
+            }
+            let legacy = SessionRecord(routine: completion().routine, checkedIDs: [])
+            let encoded = try JSONEncoder().encode(legacy)
+            try store.replace(encoded, at: logger.logFile.lastPathComponent)
+            reporter.check("Legacy JSONL without final newline is readable",
+                try logger.readHistory().map(\.id) == [legacy.id])
+            let malformed = encoded + Data("\n{broken\n".utf8)
+            try store.replace(malformed, at: logger.logFile.lastPathComponent)
+            do {
+                _ = try logger.readHistory()
+                reporter.check("Malformed JSONL refuses partial recovery", false)
+            } catch {
+                reporter.check("Malformed JSONL reports decoding failure",
+                    { if case SessionLoggerError.decodingFailed = error { return true }; return false }())
+            }
+            reporter.check("Malformed history remains intact", try store.read("sessions.jsonl") == malformed)
+            let queue = DispatchQueue(label: "test.input.outbox")
+            let outbox = GroundworkOutbox(supportDir: fixture.url, queue: queue,
+                currentOrigin: { nil }, clientFactory: { _ in nil })
+            reporter.check("Missing outbox is empty", try outbox.readDocument().items.isEmpty)
+            for bytes in [Data(), Data("{}".utf8), Data("[]".utf8),
+                          Data(#"{"schemaVersion":0,"items":[],"delivered":[]}"#.utf8)] {
+                try store.replace(bytes, at: outbox.fileURL.lastPathComponent)
+                let result = LockedBox<Result<Void, Error>?>(nil)
+                outbox.recover(records: [SessionRecord(completion: completion(), destination: nil)]) {
+                    result.value = $0
+                }
+                queue.sync {}
+                reporter.check("Empty, malformed or old-schema outbox rejects recovery",
+                    { if case .failure? = result.value { return true }; return false }())
+                reporter.check("Rejected outbox bytes are preserved", try store.read(outbox.fileURL.lastPathComponent) == bytes)
+            }
+        } catch { reporter.check("Input matrix completes", false, detail: "\(error)") }
+        return reporter.failureCount
+    }
+
+    private static func runControlledDeliveryCases() -> Int {
+        let reporter = SelfTestReporter()
+        let fixture = SelfTestTemporaryDirectory(prefix: "movebreak-controlled-delivery")
+        defer { try? fixture.cleanup() }
+        let queue = DispatchQueue(label: "test.controlled.outbox")
+        let transport = HeldTransport()
+        let outbox = GroundworkOutbox(supportDir: fixture.url, queue: queue,
+            currentOrigin: { originA }, clientFactory: { origin in
+                try GroundworkClient(baseURL: origin.url!, bearer: "fixture", transport: transport)
+            })
+        let value = completion()
+        let record = SessionRecord(completion: value, destination: originA)
+        outbox.enqueue(record) { _ in }
+        queue.sync {}
+        let group = DispatchGroup()
+        for _ in 0..<12 {
+            group.enter()
+            DispatchQueue.global().async {
+                outbox.retryFailed()
+                outbox.drain()
+                outbox.recover(records: [record, record])
+                outbox.enqueue(record) { _ in }
+                group.leave()
+            }
+        }
+        reporter.check("Simultaneous producers finish scheduling", group.wait(timeout: .now() + 3) == .success)
+        queue.sync {}
+        reporter.check("Retry, drain, enqueue and recovery share one in-flight UUID",
+            transport.requests.count == 1 && load(outbox)?.items.count == 1)
+        if transport.requests.count == 1 {
+            transport.respond(0, status: 200, data: receipt(for: value.request),
+                headers: ["Content-Type": "application/json"])
+            queue.sync {}
+            transport.respond(0, status: 503)
+            queue.sync {}
+            outbox.recover(records: [record, record])
+            outbox.enqueue(record) { _ in }
+            queue.sync {}
+            reporter.check("Late failure cannot resurrect a delivered UUID",
+                load(outbox)?.items.isEmpty == true && load(outbox)?.delivered.count == 1
+                    && transport.requests.count == 1)
+        }
+        return reporter.failureCount
+    }
+
+    private static func runRetryBoundaryMatrix() -> Int {
+        let reporter = SelfTestReporter()
+        // Attempts, jitter, Retry-After and expected delay, all measured against an injected clock.
+        let cases: [(Int, Double, String?, Double)] = [
+            (0, -10, nil, 2.5), (0, 10, nil, 7.5), (8, 1, nil, 300),
+            (0, 1, "0", 1), (0, 1, "999999", 86_400),
+        ]
+        for (attempts, jitter, header, delay) in cases {
+            let fixture = SelfTestTemporaryDirectory(prefix: "movebreak-retry-boundary")
+            defer { try? fixture.cleanup() }
+            let queue = DispatchQueue(label: "test.retry.boundary")
+            let transport = HeldTransport()
+            let date = Date(timeIntervalSince1970: 1_800_000_000)
+            let clock = LockedBox(date)
+            let outbox = GroundworkOutbox(supportDir: fixture.url, queue: queue,
+                now: { clock.value }, jitter: { jitter }, currentOrigin: { originA },
+                clientFactory: { origin in
+                    try GroundworkClient(baseURL: origin.url!, bearer: "fixture", transport: transport)
+                })
+            do {
+                let document = GroundworkOutboxDocument(schemaVersion: 1, items: [GroundworkOutboxItem(
+                    request: completion().request, destination: originA, state: .queued,
+                    attemptCount: attempts, nextAttemptAt: nil, lastFailure: nil)], delivered: [])
+                try PrivateFileStore(directoryURL: fixture.url).replace(
+                    GroundworkCoding.encoder().encode(document), at: outbox.fileURL.lastPathComponent)
+                outbox.drain()
+                queue.sync {}
+                transport.respond(0, status: 503, headers: header.map { ["Retry-After": $0] } ?? [:])
+                queue.sync {}
+                reporter.check("Retry delay clamps attempts=\(attempts), jitter=\(jitter), header=\(header ?? "nil")",
+                    load(outbox)?.items.first?.nextAttemptAt == date.addingTimeInterval(delay)
+                        && load(outbox)?.items.first?.attemptCount == attempts + 1)
+                clock.value = date.addingTimeInterval(delay - 0.25)
+                outbox.drain()
+                queue.sync {}
+                reporter.check("Retry does not send before deadline", transport.requests.count == 1)
+                clock.value = date.addingTimeInterval(delay)
+                outbox.drain()
+                queue.sync {}
+                reporter.check("Retry sends at exact deadline", transport.requests.count == 2)
+                if transport.requests.count == 2 {
+                    transport.respond(1, status: 401)
+                    queue.sync {}
+                    clock.value = date.addingTimeInterval(1_000_000)
+                    outbox.drain()
+                    queue.sync {}
+                    reporter.check("Authentication pause survives elapsed retry deadline",
+                        transport.requests.count == 2 && load(outbox)?.items.first?.state == .authenticationPaused)
+                    outbox.retryFailed()
+                    queue.sync {}
+                    reporter.check("Explicit retry releases authentication pause", transport.requests.count == 3)
+                    if transport.requests.count == 3 {
+                        transport.respond(2, status: 400)
+                        queue.sync {}
+                        outbox.drain()
+                        queue.sync {}
+                        reporter.check("Permanent failure does not auto-drain", transport.requests.count == 3
+                            && load(outbox)?.items.first?.state == .permanentFailure)
+                    }
+                }
+            } catch { reporter.check("Retry boundary fixture completes", false, detail: "\(error)") }
+        }
+        return reporter.failureCount
+    }
+
+    private static func runAcknowledgementBoundaryCases() -> Int {
+        let reporter = SelfTestReporter()
+        let fixture = SelfTestTemporaryDirectory(prefix: "movebreak-ack-boundary")
+        defer { try? fixture.cleanup() }
+        let queue = DispatchQueue(label: "test.ack.outbox")
+        let outbox = GroundworkOutbox(supportDir: fixture.url, queue: queue,
+            currentOrigin: { originA }, clientFactory: { _ in nil })
+        let logger = SessionLogger(supportDir: fixture.url, outbox: outbox, currentOrigin: { originA })
+        do {
+            let value = completion()
+            let store = try PrivateFileStore(directoryURL: fixture.url)
+            let corrupt = Data("{broken".utf8)
+            try store.replace(corrupt, at: outbox.fileURL.lastPathComponent)
+            let result = LockedBox<Result<SessionRecord, Error>?>(nil)
+            let done = DispatchSemaphore(value: 0)
+            logger.logCompletion(completion: value) { result.value = $0; done.signal() }
+            reporter.check("Outbox failure completes callback", done.wait(timeout: .now() + 3) == .success)
+            reporter.check("History commit alone does not acknowledge completion",
+                { if case .failure? = result.value { return true }; return false }())
+            reporter.check("Outbox failure retains exactly one committed history UUID",
+                try logger.readHistory().map(\.id) == [value.request.clientSessionID])
+            reporter.check("Outbox failure preserves damaged bytes", try store.read(outbox.fileURL.lastPathComponent) == corrupt)
+            try store.replace(GroundworkCoding.encoder().encode(GroundworkOutboxDocument(
+                schemaVersion: 1, items: [], delivered: [])), at: outbox.fileURL.lastPathComponent)
+            logger.logCompletion(completion: value) { result.value = $0; done.signal() }
+            reporter.check("Retry acknowledges both durable stores", done.wait(timeout: .now() + 3) == .success
+                && { if case .success? = result.value { return true }; return false }())
+            queue.sync {}
+            reporter.check("Retry after outbox failure deduplicates history and queue",
+                try logger.readHistory().map(\.id) == [value.request.clientSessionID]
+                    && load(outbox)?.items.map { $0.request.clientSessionID } == [value.request.clientSessionID])
+            // A fresh logger must derive deduplication from disk, not the earlier instance's cache.
+            let relaunched = SessionLogger(supportDir: fixture.url, outbox: outbox, currentOrigin: { originA })
+            relaunched.logCompletion(completion: value) { _ in done.signal() }
+            reporter.check("Relaunched logger finishes duplicate completion", done.wait(timeout: .now() + 3) == .success)
+            queue.sync {}
+            reporter.check("Relaunched logger preserves one history row", try relaunched.readHistory().count == 1)
+        } catch { reporter.check("Acknowledgement fixture completes", false, detail: "\(error)") }
+        return reporter.failureCount
+    }
+
+    private static func runCommitBoundaryCases() -> Int {
+        let reporter = SelfTestReporter()
+        let fixture = SelfTestTemporaryDirectory(prefix: "movebreak-commit-boundary")
+        defer { try? fixture.cleanup() }
+        do {
+            let store = try PrivateFileStore(directoryURL: fixture.url)
+            let original = Data("before".utf8)
+            let replacement = Data("after".utf8)
+            try store.append(original, to: "target")
+            try store.append(Data(), to: "target")
+            reporter.check("Empty append preserves committed bytes", try store.read("target") == original)
+            do {
+                try store.replace(replacement, at: "target", write: { handle, data in
+                    try handle.write(contentsOf: data)
+                    try handle.synchronize()
+                    throw POSIXError(.EIO)
+                })
+                reporter.check("Synced staging error is surfaced", false)
+            } catch {
+                reporter.check("Synced staging failure leaves old target", try store.read("target") == original)
+            }
+            // Model a rename that committed but whose caller sees failure: callers must tolerate
+            // new bytes being visible after an error, rather than assuming every error rolls back.
+            do {
+                try store.replace(replacement, at: "target", renameFile: { source, name, destination, target in
+                    guard renameat(source, name, destination, target) == 0 else { return -1 }
+                    errno = EIO
+                    return -1
+                })
+                reporter.check("Post-rename error is surfaced", false)
+            } catch {
+                reporter.check("Post-rename error retains committed replacement", try store.read("target") == replacement)
+            }
+            reporter.check("Commit-boundary failures leave no staging artifacts",
+                try FileManager.default.contentsOfDirectory(atPath: fixture.url.path) == ["target"])
+        } catch { reporter.check("Commit boundary fixture completes", false, detail: "\(error)") }
+        return reporter.failureCount
+    }
+
     static func run() -> Int {
         var failures = 0
+        failures += runInputMatrixCases()
+        failures += runControlledDeliveryCases()
+        failures += runRetryBoundaryMatrix()
+        failures += runCommitBoundaryCases()
+        failures += runAcknowledgementBoundaryCases()
         print("Session record backward compatibility & stable completion identity")
         failures += runSessionRecordCases()
         print("")
