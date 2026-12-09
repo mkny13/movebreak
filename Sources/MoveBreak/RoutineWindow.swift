@@ -67,16 +67,25 @@ private struct RoutineView: View {
 
     private var grouped: [(area: String, exercises: [Exercise])] {
         if routine.isGenerated { return [("", routine.exercises)] }
-        var order: [String] = []
-        var buckets: [String: [Exercise]] = [:]
-        for exercise in routine.exercises {
-            if buckets[exercise.area] == nil {
-                order.append(exercise.area)
-                buckets[exercise.area] = []
+        var result: [(area: String, exercises: [Exercise])] = []
+
+        // Group by treadmill safety tier first (walk-safe before pause-treadmill),
+        // then by area within each tier, to preserve the partition established by shuffledForSession()
+        for tier in [TreadmillTag.walkSafe, .pauseTreadmill] {
+            var areas: [String] = []
+            var buckets: [String: [Exercise]] = [:]
+            for exercise in routine.exercises where exercise.treadmill == tier {
+                if buckets[exercise.area] == nil {
+                    areas.append(exercise.area)
+                    buckets[exercise.area] = []
+                }
+                buckets[exercise.area]?.append(exercise)
             }
-            buckets[exercise.area]?.append(exercise)
+            for area in areas {
+                result.append((area, buckets[area] ?? []))
+            }
         }
-        return order.map { ($0, buckets[$0] ?? []) }
+        return result
     }
 
     private var requiredWarnings: [GroundworkWarning] {
