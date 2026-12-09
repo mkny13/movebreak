@@ -34,6 +34,9 @@ private struct RoutineBuilderView: View {
     let onDone: () -> Void
 
     @State private var selectedRoutineID: String?
+    /// In-progress name text, so clearing the field mid-edit doesn't snap to "Untitled".
+    @State private var draftName: (id: String, text: String)?
+    @FocusState private var nameFocused: Bool
 
     private var selected: SavedRoutine? {
         store.routines.first { $0.id == selectedRoutineID }
@@ -54,6 +57,9 @@ private struct RoutineBuilderView: View {
             footer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: selectedRoutineID) { _ in commitDraft() }
+        .onChange(of: nameFocused) { focused in if !focused { commitDraft() } }
+        .onDisappear { commitDraft() }
         .onAppear {
             if selectedRoutineID == nil {
                 selectedRoutineID = store.routines.first?.id
@@ -67,7 +73,7 @@ private struct RoutineBuilderView: View {
         VStack(spacing: 0) {
             List(store.routines, selection: $selectedRoutineID) { routine in
                 HStack {
-                    Text(routine.name.isEmpty ? "Untitled" : routine.name)
+                    Text(RoutineStore.normalizedName(routine.name))
                     Spacer()
                     Text("\(routine.exerciseIDs.count)")
                         .font(.caption2)
@@ -111,6 +117,8 @@ private struct RoutineBuilderView: View {
                 TextField("Routine name", text: nameBinding(for: routine.id))
                     .textFieldStyle(.plain)
                     .font(.title3.weight(.semibold))
+                    .focused($nameFocused)
+                    .onSubmit { commitDraft() }
 
                 let minutes = RoutineStore.estimatedMinutes(forExerciseCount: routine.exerciseIDs.count)
                 Text(routine.exerciseIDs.isEmpty
@@ -150,9 +158,24 @@ private struct RoutineBuilderView: View {
 
     private func nameBinding(for id: String) -> Binding<String> {
         Binding(
-            get: { store.routines.first { $0.id == id }?.name ?? "" },
-            set: { store.rename(id, to: $0) }
+            get: {
+                if let draft = draftName, draft.id == id { return draft.text }
+                return store.routines.first { $0.id == id }?.name ?? ""
+            },
+            set: { text in
+                draftName = (id, text)
+                // Persist live only while the text is usable; an empty draft waits for commit.
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    store.rename(id, to: text)
+                }
+            }
         )
+    }
+
+    private func commitDraft() {
+        guard let draft = draftName else { return }
+        draftName = nil
+        store.rename(draft.id, to: draft.text)
     }
 
     private var emptyState: some View {
@@ -175,7 +198,7 @@ private struct RoutineBuilderView: View {
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
             Spacer()
-            Button("Done", action: onDone)
+            Button("Done") { commitDraft(); onDone() }
                 .keyboardShortcut(.defaultAction)
         }
         .padding(.horizontal, 14)

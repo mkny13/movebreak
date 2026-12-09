@@ -876,8 +876,43 @@ enum PersistenceSelfTests {
         return reporter.failureCount
     }
 
+    private static func runLocalRoutineNameCases() -> Int {
+        let reporter = SelfTestReporter()
+        let suite = "com.mike.movebreak.tests.routinenames.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let exID = ExerciseCatalog.all[0].id
+
+        let saved = [
+            SavedRoutine(id: "e", name: "", exerciseIDs: [exID]),
+            SavedRoutine(id: "w", name: "   \n", exerciseIDs: [exID]),
+        ]
+        defaults.set(try! JSONEncoder().encode(saved), forKey: "savedRoutines")
+        let store = RoutineStore(defaults: defaults)
+        let added = store.addRoutine(named: "")
+        store.setExercise(exID, included: true, in: added.id)
+        let renamed = store.addRoutine(named: "Temp")
+        store.setExercise(exID, included: true, in: renamed.id)
+        store.rename(renamed.id, to: "   \n")
+
+        reporter.check("All local routine names normalized", store.routines.allSatisfy { $0.name == "Untitled" })
+        reporter.check("Trimmed name preserved", RoutineStore.normalizedName("  Hi \n") == "Hi")
+        let resolved = store.resolvedRoutines
+        reporter.check("Four routines resolve", resolved.count == 4)
+        for routine in resolved {
+            let completion = RoutineSessionTracker(routine: routine).finish(
+                checkedIDs: [exID], actualDoses: [:], warningReasons: [:]
+            )
+            reporter.check("Completion for \(routine.key) validates with Untitled",
+                           completion != nil && (try? completion!.request.validate()) != nil
+                           && completion?.request.routineSnapshot.title == "Untitled")
+        }
+        return reporter.failureCount
+    }
+
     static func run() -> Int {
         var failures = 0
+        failures += runLocalRoutineNameCases()
         failures += runInputMatrixCases()
         failures += runControlledDeliveryCases()
         failures += runRetryBoundaryMatrix()
