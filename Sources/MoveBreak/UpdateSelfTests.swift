@@ -245,8 +245,36 @@ enum UpdateSelfTests {
             "termination-resistant process is force-killed within the bound",
             timedOut.timedOut
                 && timedOut.exitCode == ProcessResult.unavailableExitCode
+                && timedOut.stdout.isEmpty && timedOut.stderr.isEmpty
+                && !timedOut.stdoutTruncated && !timedOut.stderrTruncated
                 && timeoutDuration < 1.25,
             detail: String(format: "completed in %.3fs", timeoutDuration)
+        )
+
+        let splitTimeout = boundedRunner.run(
+            executable: "/bin/sh",
+            arguments: ["-c", "printf out; printf err >&2; /bin/sleep 0.05; "
+                + "printf more; printf more >&2; exec /bin/sleep 5"],
+            timeout: 0.3
+        )
+        reporter.check(
+            "timeout retains split stdout and stderr without marking them truncated",
+            splitTimeout.timedOut && splitTimeout.exitCode == ProcessResult.unavailableExitCode
+                && splitTimeout.stdout == "outmore" && splitTimeout.stderr == "errmore"
+                && !splitTimeout.stdoutTruncated && !splitTimeout.stderrTruncated
+        )
+        let boundedTimeout = boundedRunner.run(
+            executable: "/bin/sh",
+            arguments: ["-c", "i=0; while [ $i -lt 2048 ]; do "
+                + "printf x; printf y >&2; i=$((i + 1)); done; exec /bin/sleep 5"],
+            timeout: 0.5
+        )
+        reporter.check(
+            "timeout retains bounded prefixes and truncation flags for both streams",
+            boundedTimeout.timedOut && boundedTimeout.exitCode == ProcessResult.unavailableExitCode
+                && boundedTimeout.stdout == String(repeating: "x", count: 1_024)
+                && boundedTimeout.stderr == String(repeating: "y", count: 1_024)
+                && boundedTimeout.stdoutTruncated && boundedTimeout.stderrTruncated
         )
 
         // Repeat every lifecycle class while comparing the current descriptor table.
@@ -463,6 +491,83 @@ enum UpdateSelfTests {
                 && !FileManager.default.fileExists(atPath: postReturnDestination.path)
         )
 
+        let terminalTemp = writeTemp("terminal-success.tmp", "winner")
+        let terminalDestination = fixture.url.appendingPathComponent("terminal-success.zip")
+        var lateCompletion: UpdateDownloader.Completion?
+        var terminalCancels = 0
+        let terminalDownloader = UpdateDownloader(timeout: 1) { _, completion in
+            lateCompletion = completion
+            return UpdateDownloadOperation(
+                resume: { completion(terminalTemp, response(200), nil) },
+                cancel: { terminalCancels += 1 }
+            )
+        }
+        let terminalFailure = terminalDownloader.download(from: sourceURL, to: terminalDestination)
+        lateCompletion?(nil, nil, transportError)
+        lateCompletion?(nil, response(503), nil)
+        reporter.check(
+            "success wins over repeated failures after download returns",
+            terminalFailure == nil && terminalCancels == 0 && contents(at: terminalDestination) == "winner"
+        )
+
+        let failedDestination = writeTemp("terminal-failure.zip", "partial")
+        let rejectedTemp = writeTemp("terminal-rejected.tmp", "late")
+        var failureCompletion: UpdateDownloader.Completion?
+        let failureDownloader = UpdateDownloader(timeout: 1) { _, completion in
+            failureCompletion = completion
+            return UpdateDownloadOperation(
+                resume: { completion(nil, nil, transportError) },
+                cancel: {}
+            )
+        }
+        let firstFailure = failureDownloader.download(from: sourceURL, to: failedDestination)
+        failureCompletion?(rejectedTemp, response(200), nil)
+        failureCompletion?(rejectedTemp, response(200), nil)
+        reporter.check(
+            "failure wins over repeated successes after download returns",
+            firstFailure == transportError.localizedDescription
+                && !FileManager.default.fileExists(atPath: failedDestination.path)
+                && contents(at: rejectedTemp) == "late"
+        )
+
+        let stagingRoot = fixture.url.appendingPathComponent("staging-root", isDirectory: true)
+        let beforeRename = stagingRoot.appendingPathComponent("before", isDirectory: true)
+        let afterRename = stagingRoot.appendingPathComponent("after", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: beforeRename, withIntermediateDirectories: true)
+            let beforeDestination = beforeRename.appendingPathComponent("archive.zip")
+            try Data("existing".utf8).write(to: beforeDestination)
+            let beforeTemp = writeTemp("before-rename.tmp", "download")
+            let beforeDownloader = UpdateDownloader(timeout: 1) { _, completion in
+                UpdateDownloadOperation(resume: { completion(beforeTemp, response(200), nil) }, cancel: {})
+            }
+            let beforeFailure = beforeDownloader.download(from: sourceURL, to: beforeDestination)
+            reporter.check(
+                "failed archive rename removes destination and preserves source",
+                beforeFailure?.hasPrefix("couldn't save download:") == true
+                    && !FileManager.default.fileExists(atPath: beforeDestination.path)
+                    && contents(at: beforeTemp) == "download"
+            )
+            StagingPathValidation.cleanStagingRoot(at: stagingRoot)
+            reporter.check("staging cleanup removes workspace after failed rename",
+                           !FileManager.default.fileExists(atPath: beforeRename.path))
+
+            try FileManager.default.createDirectory(at: afterRename, withIntermediateDirectories: true)
+            let afterDestination = afterRename.appendingPathComponent("archive.zip")
+            let afterTemp = writeTemp("after-rename.tmp", "download")
+            let afterDownloader = UpdateDownloader(timeout: 1) { _, completion in
+                UpdateDownloadOperation(resume: { completion(afterTemp, response(200), nil) }, cancel: {})
+            }
+            let afterFailure = afterDownloader.download(from: sourceURL, to: afterDestination)
+            let renamed = afterFailure == nil && contents(at: afterDestination) == "download"
+                && !FileManager.default.fileExists(atPath: afterTemp.path)
+            StagingPathValidation.cleanStagingRoot(at: stagingRoot)
+            reporter.check("staging cleanup removes workspace and archive after successful rename",
+                           renamed && !FileManager.default.fileExists(atPath: afterRename.path))
+        } catch {
+            reporter.check("rename cleanup fixtures", false, detail: "\(error)")
+        }
+
         do {
             try fixture.cleanup()
             reporter.check("download lifecycle temporary fixture is removed", true)
@@ -476,6 +581,26 @@ enum UpdateSelfTests {
 
     private static func runUpdateTrustCases() -> Int {
         let reporter = SelfTestReporter()
+
+        let versionCases: [(String, String, Bool, Bool)] = [
+            ("v1.2", "1.2.0", false, true),
+            ("1.2.1", "1.2", true, false),
+            ("1.2", "1.2.1", false, false),
+            ("2.0", "1.999.999", true, false),
+            ("1.10", "1.9", true, false),
+            ("1.2.0-test", "v1.2", false, true),
+            ("1..2", "1.2", false, false),
+            ("", "0", false, false),
+            ("999999999999999999999999999999", "1", false, false)
+        ]
+        for (candidate, current, newer, equal) in versionCases {
+            reporter.check(
+                "version boundary \(candidate.debugDescription) vs \(current.debugDescription)",
+                SemVer.isNewer(candidate, than: current) == newer
+                    && SemVer.areEqual(candidate, current) == equal
+                    && SemVer.areEqual(current, candidate) == equal
+            )
+        }
 
         func fixtureStep(_ name: String, _ operation: () throws -> Void) -> Bool {
             do {
@@ -567,6 +692,52 @@ enum UpdateSelfTests {
             reporter.check("invalid digest format [\(idx)] rejected", passed: ReleaseValidation.parseDigest(raw) == nil)
         }
 
+        // The scan also reproduced acceptance of 64 fullwidth hexadecimal characters.
+        // Tracked separately with an offline failing repro in mkny13/movebreak#165;
+        // its production fix and rejection regression belong to that issue.
+        let goodAsset = GitHubAsset(name: expectedAsset, browserDownloadURL: validURL, digest: "sha256:\(validHex)")
+        let badAsset = GitHubAsset(name: expectedAsset, browserDownloadURL: validURL, digest: nil)
+        func candidateResult(_ assets: [GitHubAsset]) -> Result<ReleaseCandidate, Error> {
+            Result {
+                try ReleaseValidation.validateRelease(
+                    release: GitHubRelease(tagName: expectedTag, assets: assets),
+                    repo: expectedRepo, assetName: expectedAsset, currentVersion: "1.1"
+                )
+            }
+        }
+        if case .failure(let error) = candidateResult([]) {
+            reporter.check("empty release assets report the missing asset",
+                           error as? ReleaseValidationError == .missingAsset(expectedAsset))
+        } else {
+            reporter.check("empty release assets report the missing asset", false)
+        }
+        if case .failure(let error) = candidateResult([badAsset, goodAsset]) {
+            reporter.check("first duplicate asset with missing digest is rejected",
+                           error as? ReleaseValidationError == .invalidDigest("none"))
+        } else {
+            reporter.check("first duplicate asset with missing digest is rejected", false)
+        }
+        if case .success(let candidate) = candidateResult([goodAsset, badAsset]) {
+            reporter.check("first valid duplicate asset determines the candidate",
+                           candidate.downloadURL == validURL && candidate.expectedDigest == validHex)
+        } else {
+            reporter.check("first valid duplicate asset determines the candidate", false)
+        }
+        let badDigestAsset = GitHubAsset(name: expectedAsset, browserDownloadURL: validURL, digest: "sha256:xyz")
+        if case .failure(let error) = candidateResult([badDigestAsset]) {
+            reporter.check("malformed asset digest reports invalid digest",
+                           error as? ReleaseValidationError == .invalidDigest("sha256:xyz"))
+        } else {
+            reporter.check("malformed asset digest reports invalid digest", false)
+        }
+        let nonStringDigest = """
+        {"tag_name":"v1.2.0","assets":[{"name":"MoveBreak.app.zip",
+        "browser_download_url":"https://github.com/mkny13/movebreak/releases/download/v1.2.0/MoveBreak.app.zip",
+        "digest":42}]}
+        """
+        reporter.check("non-string digest is rejected while decoding release metadata",
+                       (try? JSONDecoder().decode(GitHubRelease.self, from: Data(nonStringDigest.utf8))) == nil)
+
         // 4. Release Validation Helper (End-to-end Release JSON)
         let validReleaseJSON = """
         {
@@ -657,6 +828,19 @@ enum UpdateSelfTests {
         }
 
         let sampleArchiveURL = tempFixtureDir.appendingPathComponent("test.zip")
+        let missingArchiveURL = tempFixtureDir.appendingPathComponent("missing.zip")
+        do {
+            _ = try StagingPathValidation.validateArchive(at: missingArchiveURL, stagingDir: tempFixtureDir)
+            reporter.check("missing archive is rejected", false)
+        } catch let error as StagingPathError {
+            if case .invalidArchive = error {
+                reporter.check("missing archive is rejected", true)
+            } else {
+                reporter.check("missing archive is rejected", false, detail: "\(error)")
+            }
+        } catch {
+            reporter.check("missing archive is rejected", false, detail: "\(error)")
+        }
         let testPayload = Data("MoveBreakSecurePayloadData123456789".utf8)
         do {
             try testPayload.write(to: sampleArchiveURL)
