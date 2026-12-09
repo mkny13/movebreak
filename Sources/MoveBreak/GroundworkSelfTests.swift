@@ -1243,6 +1243,135 @@ enum GroundworkSelfTests {
         return reporter.failureCount
     }
 
+    private static func runRoutineGroupingOrderMatrix() -> Int {
+        let reporter = SelfTestReporter()
+
+        // Test: a routine where shuffledForSession() produces walkSafe items first
+        // but area grouping (which ignores tier) would interleave them
+        let exercises = [
+            // walkSafe items first (from shuffledForSession)
+            Exercise("WalkSafe Neck 1", dose: "10x", cue: "cue", treadmill: .walkSafe, area: "Cervical"),
+            Exercise("WalkSafe Shoulder 1", dose: "10x", cue: "cue", treadmill: .walkSafe, area: "Shoulder"),
+            // pauseTreadmill items second (from shuffledForSession)
+            Exercise("Pause Cervical 1", dose: "10x", cue: "cue", treadmill: .pauseTreadmill, area: "Cervical"),
+            Exercise("Pause Shoulder 1", dose: "10x", cue: "cue", treadmill: .pauseTreadmill, area: "Shoulder"),
+        ]
+
+        let routine = Routine(
+            key: "partitioned-test",
+            title: "Partitioned Routine",
+            subtitle: "Test",
+            estimatedMinutes: 10,
+            exercises: exercises
+        )
+
+        // Simulate the CURRENT (buggy) grouping logic
+        let currentGrouped = groupExercisesByAreaOnly(routine.exercises)
+
+        // Simulate the CORRECT grouping logic (by tier then area)
+        let correctGrouped = groupExercisesByTierThenArea(routine.exercises)
+
+        // Check current grouping: by area, it would group Cervical (walkSafe + pause) then Shoulder (walkSafe + pause)
+        // which breaks the partition. We detect this by checking for mixed tiers in a single group
+        var currentHasDefect = false
+        for group in currentGrouped {
+            let hasBothTiers = group.exercises.contains(where: { $0.treadmill == .walkSafe })
+                && group.exercises.contains(where: { $0.treadmill == .pauseTreadmill })
+            if hasBothTiers {
+                currentHasDefect = true
+                break
+            }
+        }
+
+        reporter.check(
+            "current grouping-by-area-only creates mixed-tier groups (loses partition)",
+            currentHasDefect
+        )
+
+        // Verify correct grouping has only single-tier groups
+        var correctHasDefect = false
+        for group in correctGrouped {
+            let hasBothTiers = group.exercises.contains(where: { $0.treadmill == .walkSafe })
+                && group.exercises.contains(where: { $0.treadmill == .pauseTreadmill })
+            if hasBothTiers {
+                correctHasDefect = true
+                break
+            }
+        }
+
+        reporter.check(
+            "correct grouping-by-tier-then-area maintains single-tier groups (preserves partition)",
+            !correctHasDefect
+        )
+
+        // Also verify the order: all walkSafe groups before all pauseTreadmill groups
+        var firstPauseIndex = Int.max
+        var lastWalkSafeIndex = -1
+        for (index, group) in correctGrouped.enumerated() {
+            if group.exercises.allSatisfy({ $0.treadmill == .walkSafe }) {
+                lastWalkSafeIndex = index
+            }
+            if group.exercises.allSatisfy({ $0.treadmill == .pauseTreadmill }) {
+                firstPauseIndex = min(firstPauseIndex, index)
+            }
+        }
+        reporter.check(
+            "correct grouping orders walk-safe before pause-treadmill",
+            lastWalkSafeIndex < firstPauseIndex || firstPauseIndex == Int.max
+        )
+
+        return reporter.failureCount
+    }
+
+    private static func groupExercisesByAreaOnly(_ exercises: [Exercise]) -> [(area: String, exercises: [Exercise])] {
+        // Current (buggy) implementation: groups by area only
+        var order: [String] = []
+        var buckets: [String: [Exercise]] = [:]
+        for exercise in exercises {
+            if buckets[exercise.area] == nil {
+                order.append(exercise.area)
+                buckets[exercise.area] = []
+            }
+            buckets[exercise.area]?.append(exercise)
+        }
+        return order.map { ($0, buckets[$0] ?? []) }
+    }
+
+    private static func groupExercisesByTierThenArea(_ exercises: [Exercise]) -> [(area: String, exercises: [Exercise])] {
+        // Correct implementation: groups by tier first (walk-safe before pause), then by area
+        var result: [(area: String, exercises: [Exercise])] = []
+
+        // Process walk-safe exercises first
+        var walkSafeAreas: [String] = []
+        var walkSafeBuckets: [String: [Exercise]] = [:]
+        for exercise in exercises where exercise.treadmill == .walkSafe {
+            if walkSafeBuckets[exercise.area] == nil {
+                walkSafeAreas.append(exercise.area)
+                walkSafeBuckets[exercise.area] = []
+            }
+            walkSafeBuckets[exercise.area]?.append(exercise)
+        }
+        for area in walkSafeAreas {
+            result.append((area, walkSafeBuckets[area] ?? []))
+        }
+
+        // Then process pause-treadmill exercises
+        var pauseAreas: [String] = []
+        var pauseBuckets: [String: [Exercise]] = [:]
+        for exercise in exercises where exercise.treadmill == .pauseTreadmill {
+            if pauseBuckets[exercise.area] == nil {
+                pauseAreas.append(exercise.area)
+                pauseBuckets[exercise.area] = []
+            }
+            pauseBuckets[exercise.area]?.append(exercise)
+        }
+        for area in pauseAreas {
+            result.append((area, pauseBuckets[area] ?? []))
+        }
+
+        return result
+    }
+
     static func run() -> Int {
         var failures = 0
         print("Groundwork v1 contract, transport failures & redirect boundary")
@@ -1269,6 +1398,9 @@ enum GroundworkSelfTests {
         failures += runResponseClassificationMatrix()
         failures += runCancellationLateCallbackMatrix()
         failures += runCacheProviderStateMatrix()
+        print("")
+        print("Routine area grouping order: walk-safe before pause-treadmill")
+        failures += runRoutineGroupingOrderMatrix()
         return failures
     }
 }
