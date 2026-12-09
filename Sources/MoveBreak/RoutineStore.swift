@@ -19,6 +19,15 @@ final class RoutineStore: ObservableObject {
         didSet { persist() }
     }
 
+    static let untitledName = "Untitled"
+
+    /// Trims whitespace/newlines; empty results fall back to "Untitled" so a routine
+    /// title is never blank (Groundwork completion snapshots require a nonempty title).
+    static func normalizedName(_ name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? untitledName : trimmed
+    }
+
     private static let defaultsKey = "savedRoutines"
     private let defaults: UserDefaults
 
@@ -31,14 +40,14 @@ final class RoutineStore: ObservableObject {
 
     @discardableResult
     func addRoutine(named name: String) -> SavedRoutine {
-        let routine = SavedRoutine(id: UUID().uuidString, name: name, exerciseIDs: [])
+        let routine = SavedRoutine(id: UUID().uuidString, name: RoutineStore.normalizedName(name), exerciseIDs: [])
         routines.append(routine)
         return routine
     }
 
     func rename(_ id: String, to name: String) {
         guard let index = routines.firstIndex(where: { $0.id == id }) else { return }
-        routines[index].name = name
+        routines[index].name = RoutineStore.normalizedName(name)
     }
 
     func delete(_ id: String) {
@@ -80,7 +89,7 @@ final class RoutineStore: ObservableObject {
 
         return Routine(
             key: saved.id,
-            title: saved.name,
+            title: RoutineStore.normalizedName(saved.name),
             subtitle: areas.joined(separator: " · "),
             estimatedMinutes: RoutineStore.estimatedMinutes(forExerciseCount: exercises.count),
             exercises: exercises
@@ -104,7 +113,11 @@ final class RoutineStore: ObservableObject {
 
     private static func load(from defaults: UserDefaults) -> [SavedRoutine]? {
         guard let data = defaults.data(forKey: defaultsKey) else { return nil }
-        return try? JSONDecoder().decode([SavedRoutine].self, from: data)
+        guard var decoded = try? JSONDecoder().decode([SavedRoutine].self, from: data) else { return nil }
+        for index in decoded.indices {
+            decoded[index].name = normalizedName(decoded[index].name)
+        }
+        return decoded
     }
 
     // MARK: - Default seeds
