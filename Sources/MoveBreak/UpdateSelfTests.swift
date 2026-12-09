@@ -692,6 +692,9 @@ enum UpdateSelfTests {
             reporter.check("invalid digest format [\(idx)] rejected", passed: ReleaseValidation.parseDigest(raw) == nil)
         }
 
+        // The scan also reproduced acceptance of 64 fullwidth hexadecimal characters.
+        // Tracked separately with an offline failing repro in mkny13/movebreak#165;
+        // its production fix and rejection regression belong to that issue.
         let goodAsset = GitHubAsset(name: expectedAsset, browserDownloadURL: validURL, digest: "sha256:\(validHex)")
         let badAsset = GitHubAsset(name: expectedAsset, browserDownloadURL: validURL, digest: nil)
         func candidateResult(_ assets: [GitHubAsset]) -> Result<ReleaseCandidate, Error> {
