@@ -666,6 +666,147 @@ enum DetectionSelfTests {
         return reporter.failureCount
     }
 
+    // MARK: - Scan Boundary Matrix (#159)
+
+    private static func runBoundaryMatrixCases() -> Int {
+        let reporter = SelfTestReporter()
+
+        // Debounce: one observation below the threshold changes nothing; exactly at it commits.
+        let debounceConfig = SessionLifecycle.Configuration(
+            debouncePolls: 3, sessionEndGrace: 10, declineCooldown: 30, timeoutCooldown: 15)
+        let debounceClock = TestClock()
+        var debounce = SessionLifecycle(configuration: debounceConfig) { debounceClock.current }
+        let belowFirst = debounce.observe(.meeting), belowSecond = debounce.observe(.meeting)
+        reporter.check("debounce: threshold-1 observations stay idle and silent",
+                       belowFirst == nil && belowSecond == nil && debounce.state == .idle && debounce.sessionID == 0)
+        reporter.check("debounce: exactly threshold observations commit and prompt once",
+                       debounce.observe(.meeting) == .meeting && debounce.state == .meeting && debounce.sessionID == 1)
+        var flapping = SessionLifecycle(configuration: debounceConfig) { debounceClock.current }
+        _ = flapping.observe(.meeting); _ = flapping.observe(.meeting)
+        _ = flapping.observe(.idle)
+        _ = flapping.observe(.meeting); _ = flapping.observe(.meeting)
+        reporter.check("debounce: an interrupting sample resets the streak", flapping.state == .idle && flapping.sessionID == 0)
+        var immediate = SessionLifecycle(
+            configuration: .init(debouncePolls: 1, sessionEndGrace: 10, declineCooldown: 30, timeoutCooldown: 15)
+        ) { debounceClock.current }
+        reporter.check("debounce: threshold 1 commits on the first sample", immediate.observe(.video) == .video)
+
+        // Idle grace: strictly greater than the grace expires the session; at the boundary it continues.
+        func graceOutcome(advancing interval: TimeInterval) -> (SessionState?, Int) {
+            let clock = TestClock()
+            var lifecycle = SessionLifecycle(
+                configuration: .init(debouncePolls: 2, sessionEndGrace: 10, declineCooldown: 30, timeoutCooldown: 15)
+            ) { clock.current }
+            _ = lifecycle.observe(.meeting); _ = lifecycle.observe(.meeting)
+            _ = lifecycle.observe(.idle); _ = lifecycle.observe(.idle)
+            clock.advance(interval)
+            _ = lifecycle.observe(.meeting)
+            let prompt = lifecycle.observe(.meeting)
+            return (prompt, lifecycle.sessionID)
+        }
+        let below = graceOutcome(advancing: 9.999)
+        reporter.check("idle grace: just below expiry resumes the same session", below.0 == nil && below.1 == 1)
+        let boundary = graceOutcome(advancing: 10)
+        reporter.check("idle grace: exactly at expiry still resumes the same session", boundary.0 == nil && boundary.1 == 1)
+        let past = graceOutcome(advancing: 10.001)
+        reporter.check("idle grace: just past expiry starts a new prompting session", past.0 == .meeting && past.1 == 2)
+
+        // Stale scheduler results: pause+resume and shutdown both invalidate a result in flight.
+        let worker = DispatchQueue(label: "com.mike.movebreak.tests.boundary-worker")
+        let callback = DispatchQueue(label: "com.mike.movebreak.tests.boundary-callback")
+        let scheduler = SerialPollScheduler(queue: worker, completionQueue: callback)
+        let lock = NSLock()
+        var accepted = 0, delivered = 0
+        func drain() { worker.sync {}; callback.sync {} }
+
+        let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        defer { release.signal(); scheduler.shutdown(); drain() }
+        scheduler.resume()
+        _ = scheduler.request(
+            inspect: { started.signal(); _ = release.wait(timeout: .now() + 5); return 1 },
+            accept: { lock.withLock { accepted += 1 }; return $0 },
+            completion: { _ in lock.withLock { delivered += 1 } })
+        _ = started.wait(timeout: .now() + 5)
+        scheduler.pause(); scheduler.resume()
+        reporter.check("stale result: busy slot still rejects ticks after pause/resume",
+                       !scheduler.request(inspect: { 0 }, accept: { $0 }, completion: { _ in }))
+        release.signal()
+        drain()
+        reporter.check("stale result: pause/resume discards the earlier generation's result",
+                       lock.withLock { accepted == 0 && delivered == 0 })
+        let rearmed = DispatchSemaphore(value: 0)
+        reporter.check("stale result: slot is freed after the discarded poll",
+                       scheduler.request(inspect: { 2 }, accept: { lock.withLock { accepted += 1 }; return $0 },
+                                         completion: { _ in lock.withLock { delivered += 1 }; rearmed.signal() }))
+        _ = rearmed.wait(timeout: .now() + 5)
+        reporter.check("stale result: current generation is accepted and delivered", lock.withLock { accepted == 1 && delivered == 1 })
+
+        let shutdownStarted = DispatchSemaphore(value: 0), shutdownRelease = DispatchSemaphore(value: 0)
+        defer { shutdownRelease.signal() }
+        scheduler.resume()
+        _ = scheduler.request(
+            inspect: { shutdownStarted.signal(); _ = shutdownRelease.wait(timeout: .now() + 5); return 3 },
+            accept: { lock.withLock { accepted += 1 }; return $0 },
+            completion: { _ in lock.withLock { delivered += 1 } })
+        _ = shutdownStarted.wait(timeout: .now() + 5)
+        scheduler.shutdown()
+        shutdownRelease.signal()
+        drain()
+        reporter.check("stale result: shutdown discards an in-flight result", lock.withLock { accepted == 1 && delivered == 1 })
+
+        // Browser tabs: empty/malformed URLs and active-vs-background precedence.
+        let video = "https://www.youtube.com/watch?v=abc"
+        let meet = "https://meet.google.com/abc-defg-hij"
+        let music = "https://music.youtube.com/watch?v=abc"
+        for (name, active) in [("nil", String?.none), ("empty", ""), ("malformed", "::not a url::")] {
+            let result = BrowserTabInspector.classify(activeURL: active, allURLs: [])
+            reporter.check("browser: \(name) active URL and no tabs is unknown", result.0 == .unknown)
+        }
+        let junk = BrowserTabInspector.classify(activeURL: "", allURLs: ["", "   ", "://", "::not a url::", video])
+        reporter.check("browser: empty/malformed background entries do not hide one video tab", junk.0 == .video(video))
+        let onlyJunk = BrowserTabInspector.classify(activeURL: nil, allURLs: ["", "   ", "://"])
+        reporter.check("browser: only empty/malformed tabs is unknown", onlyJunk.0 == .unknown)
+        reporter.check("browser: active music is not overridden by a background video",
+                       BrowserTabInspector.classify(activeURL: music, allURLs: [video]).0 == .music(music))
+        reporter.check("browser: active video is not overridden by a background meeting",
+                       BrowserTabInspector.classify(activeURL: video, allURLs: [meet]).0 == .video(video))
+        reporter.check("browser: unmatched active tab falls back to a background meeting",
+                       BrowserTabInspector.classify(activeURL: "https://example.com/", allURLs: [video, meet]).0 == .meeting(meet))
+        reporter.check("browser: two background videos stay ambiguous",
+                       BrowserTabInspector.classify(activeURL: nil, allURLs: [video, video + "2"]).0 == .unknown)
+
+        // Identity cache: lifetime boundary and PID reuse after expiry.
+        var instant = Date(timeIntervalSince1970: 5_000)
+        var owner = "app.first"
+        var resolutions = 0
+        let lookup = RunningAppLookup(lifetime: 5, now: { instant }) { _ in resolutions += 1; return owner }
+        _ = lookup.bundleID(forPID: 9, objectID: 90)
+        instant = instant.addingTimeInterval(4.999)
+        reporter.check("identity cache: entry is reused just before expiry",
+                       lookup.bundleID(forPID: 9, objectID: 90) == "app.first" && resolutions == 1)
+        instant = Date(timeIntervalSince1970: 5_005)
+        owner = "app.second"
+        reporter.check("identity cache: entry is re-resolved exactly at expiry, so a reused PID gets its new owner",
+                       lookup.bundleID(forPID: 9, objectID: 90) == "app.second" && resolutions == 2)
+        owner = "app.third"
+        lookup.retain(objectIDs: [90])
+        reporter.check("identity cache: retain keeps unexpired entries for live objects",
+                       lookup.bundleID(forPID: 9, objectID: 90) == "app.second" && resolutions == 2)
+        instant = instant.addingTimeInterval(5)
+        lookup.retain(objectIDs: [90])
+        reporter.check("identity cache: retain drops expired entries even for live objects",
+                       lookup.bundleID(forPID: 9, objectID: 90) == "app.third" && resolutions == 3)
+
+        let apps: Set<String> = ["com.google.Chrome"]
+        reporter.check("bundle identity: sibling prefix without a dot is not a helper",
+                       BundleIdentity.owner(of: "com.google.ChromeRemoteDesktop", in: apps) == nil)
+        reporter.check("bundle identity: empty and nil IDs belong to nothing",
+                       !BundleIdentity.belongs("", to: apps) && !BundleIdentity.belongs(nil, to: apps))
+        reporter.check("bundle identity: a trailing dot alone is not a helper",
+                       BundleIdentity.owner(of: "com.google.Chrome.", in: apps) == "com.google.Chrome")
+        return reporter.failureCount
+    }
+
     static func run() -> Int {
         var failures = 0
         print("Launch mode precedence")
@@ -682,6 +823,9 @@ enum DetectionSelfTests {
         print("")
         print("Bundle identity (helper process → owning app)")
         failures += runIdentityCases()
+        print("")
+        print("Scan boundary matrix (debounce, grace, stale polls, tabs, identity)")
+        failures += runBoundaryMatrixCases()
         print("")
         print("Exercise catalog + default routines")
         failures += runCatalogCases()
