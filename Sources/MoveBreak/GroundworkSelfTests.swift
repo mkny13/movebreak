@@ -433,6 +433,41 @@ enum GroundworkSelfTests {
                 warningOverrides: []
             )
             try localPayload.validate()
+            let emptyDoseLive = GroundworkCompletionRequest(
+                schemaVersion: 1, clientSessionID: UUID(), startedAt: started,
+                finishedAt: started.addingTimeInterval(60), provenance: .live,
+                routineSnapshot: GroundworkRoutineSnapshot(routine: routine),
+                checkedItemIDs: ["item-1"],
+                completedItems: [GroundworkCompletedItem(
+                    itemID: "item-1",
+                    actualDose: GroundworkActualDose(sets: nil, reps: nil, holdSeconds: nil, side: nil)
+                )],
+                warningOverrides: []
+            )
+            var rejectedLive = false
+            do { try emptyDoseLive.validate() } catch GroundworkModelError.invalid { rejectedLive = true }
+            reporter.check("live completion rejects all-nil actual dose", rejectedLive)
+            let emptyDoseCached = GroundworkCompletionRequest(
+                schemaVersion: 1, clientSessionID: UUID(), startedAt: started,
+                finishedAt: started.addingTimeInterval(60), provenance: .cached,
+                routineSnapshot: GroundworkRoutineSnapshot(routine: routine),
+                checkedItemIDs: ["item-1"],
+                completedItems: [GroundworkCompletedItem(
+                    itemID: "item-1",
+                    actualDose: GroundworkActualDose(sets: nil, reps: nil, holdSeconds: nil, side: "  ")
+                )],
+                warningOverrides: []
+            )
+            var rejectedCached = false
+            do { try emptyDoseCached.validate() } catch GroundworkModelError.invalid { rejectedCached = true }
+            reporter.check("cached completion rejects whitespace-only actual dose", rejectedCached)
+            let valid = ActualDoseInput.evaluate(exerciseIDs: ["a", "b", "c"], values: ["a.reps": " 8 ", "b.side": "left", "c.sets": ""])
+            reporter.check("dose input parses numbers, side-only deviation and blanks",
+                valid.isValid && valid.doses["a"]?.reps == 8 && valid.doses["b"]?.side == "left" && valid.doses["c"] == nil)
+            let abc = ActualDoseInput.evaluate(exerciseIDs: ["a"], values: ["a.reps": "abc"])
+            let neg = ActualDoseInput.evaluate(exerciseIDs: ["a"], values: ["a.hold": "-1", "a.reps": "5"])
+            reporter.check("dose input rejects malformed and negative text without emitting a dose",
+                !abc.isValid && abc.doses.isEmpty && !neg.isValid && neg.doses.isEmpty)
             let localBody = try GroundworkCoding.encoder().encode(localPayload)
             let localJSON = try JSONSerialization.jsonObject(with: localBody) as? [String: Any]
             let localRoutine = localJSON?["routineSnapshot"] as? [String: Any]

@@ -166,6 +166,10 @@ private struct RoutineView: View {
                 Text("Enter a reason for each warning before finishing.")
                     .font(.caption2).foregroundStyle(.orange)
             }
+            if !doseEvaluation.isValid {
+                Text("Fix the highlighted dose entries (whole numbers, 0 or more) or clear them before finishing.")
+                    .font(.caption2).foregroundStyle(.red)
+            }
             if let saveError {
                 Text(saveError).font(.caption2).foregroundStyle(.red)
             }
@@ -184,7 +188,7 @@ private struct RoutineView: View {
                     }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(!warningReasonsComplete || isSaving)
+                .disabled(!warningReasonsComplete || !doseEvaluation.isValid || isSaving)
             }
             .font(.caption2).foregroundStyle(.secondary)
         }
@@ -215,21 +219,52 @@ private struct RoutineView: View {
         Binding(get: { warningReasons[ruleID] ?? "" }, set: { warningReasons[ruleID] = $0 })
     }
 
+    private var doseEvaluation: ActualDoseInput.Evaluation {
+        ActualDoseInput.evaluate(
+            exerciseIDs: routine.exercises.filter { checked.contains($0.id) && $0.generated != nil }.map(\.id),
+            values: doseValues
+        )
+    }
+
     private func actualDoses() -> [String: GroundworkActualDose] {
-        var result: [String: GroundworkActualDose] = [:]
-        for exercise in routine.exercises where checked.contains(exercise.id) && exercise.generated != nil {
-            let setText = doseValues["\(exercise.id).sets"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let repText = doseValues["\(exercise.id).reps"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let holdText = doseValues["\(exercise.id).hold"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let side = doseValues["\(exercise.id).side"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let sets = Int(setText).flatMap { $0 >= 0 ? $0 : nil }
-            let reps = Int(repText).flatMap { $0 >= 0 ? $0 : nil }
-            let hold = Int(holdText).flatMap { $0 >= 0 ? $0 : nil }
-            let hasDeviation = !setText.isEmpty || !repText.isEmpty || !holdText.isEmpty || !side.isEmpty
-            if hasDeviation {
-                result[exercise.id] = GroundworkActualDose(
-                    sets: sets, reps: reps, holdSeconds: hold,
-                    side: side.isEmpty ? nil : side
+        doseEvaluation.doses
+    }
+}
+
+/// Parses user-entered dose deviations. Blank numeric fields are unobserved (`nil`); a non-blank
+/// field must be a non-negative integer, otherwise it is reported as an error instead of being dropped.
+enum ActualDoseInput {
+    struct Evaluation: Equatable {
+        var doses: [String: GroundworkActualDose] = [:]
+        var errors: [String: String] = [:]
+        var isValid: Bool { errors.isEmpty }
+    }
+
+    static func evaluate(exerciseIDs: [String], values: [String: String]) -> Evaluation {
+        var result = Evaluation()
+        func text(_ id: String, _ field: String) -> String {
+            values["\(id).\(field)"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        for id in exerciseIDs {
+            var bad: [String] = []
+            func number(_ field: String) -> Int? {
+                let raw = text(id, field)
+                if raw.isEmpty { return nil }
+                guard raw.allSatisfy({ $0.isASCII && $0.isNumber }), let value = Int(raw) else {
+                    bad.append(field)
+                    return nil
+                }
+                return value
+            }
+            let sets = number("sets"), reps = number("reps"), hold = number("hold")
+            let side = text(id, "side")
+            if !bad.isEmpty {
+                result.errors[id] = "Enter whole numbers (0 or more) for \(bad.joined(separator: ", "))."
+                continue
+            }
+            if sets != nil || reps != nil || hold != nil || !side.isEmpty {
+                result.doses[id] = GroundworkActualDose(
+                    sets: sets, reps: reps, holdSeconds: hold, side: side.isEmpty ? nil : side
                 )
             }
         }
