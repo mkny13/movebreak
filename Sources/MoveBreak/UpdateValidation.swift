@@ -93,7 +93,7 @@ enum ReleaseValidation {
             return nil
         }
         let hex = String(raw.dropFirst(7)).lowercased()
-        guard hex.count == 64, hex.allSatisfy({ $0.isHexDigit }) else {
+        guard hex.count == 64, hex.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }) else {
             return nil
         }
         return hex
