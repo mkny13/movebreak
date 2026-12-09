@@ -430,6 +430,23 @@ enum DetectionSelfTests {
         store.setExercise(first.id, included: false, in: empty.id)
         reporter.check("picker removal restores empty routine", store.routines[0].exerciseIDs.isEmpty && store.resolvedRoutines.isEmpty)
 
+        // A malformed saved selection may contain repeated IDs. Removing a pick
+        // must clear every occurrence and persist the repair across reloads.
+        let repeated = SavedRoutine(id: "repeated", name: "Repeated", exerciseIDs: [first.id, second.id, first.id])
+        do {
+            defaults.set(try JSONEncoder().encode([repeated]), forKey: "savedRoutines")
+            let reloaded = RoutineStore(defaults: defaults)
+            reloaded.setExercise(first.id, included: false, in: repeated.id)
+            let repaired = RoutineStore(defaults: defaults)
+            reporter.check(
+                "picker removal clears all persisted duplicate IDs and preserves other picks",
+                repaired.routines.first?.exerciseIDs == [second.id]
+                    && repaired.resolvedRoutines.first?.exercises.map(\.id) == [second.id]
+            )
+        } catch {
+            reporter.check("duplicate saved selection fixture encodes", false, detail: "\(error)")
+        }
+
         let catalog = ExerciseCatalog.all
         let grouped = ExerciseCatalog.groupedByArea
         var firstAreas: [String] = []
