@@ -677,6 +677,17 @@ enum UpdateSelfTests {
             passed: ReleaseValidation.parseDigest("sha256:\(validHex.uppercased())") == validHex
         )
 
+        reporter.check(
+            "valid ASCII lowercase sha256 digest preserved",
+            passed: ReleaseValidation.parseDigest("sha256:\(validHex)") == validHex
+        )
+        for (character, label) in [("ａ", "letters"), ("１", "digits")] {
+            reporter.check(
+                "fullwidth hexadecimal \(label) rejected",
+                passed: ReleaseValidation.parseDigest("sha256:" + String(repeating: character, count: 64)) == nil
+            )
+        }
+
         let invalidDigests = [
             nil,
             "",
@@ -692,9 +703,6 @@ enum UpdateSelfTests {
             reporter.check("invalid digest format [\(idx)] rejected", passed: ReleaseValidation.parseDigest(raw) == nil)
         }
 
-        // The scan also reproduced acceptance of 64 fullwidth hexadecimal characters.
-        // Tracked separately with an offline failing repro in mkny13/movebreak#165;
-        // its production fix and rejection regression belong to that issue.
         let goodAsset = GitHubAsset(name: expectedAsset, browserDownloadURL: validURL, digest: "sha256:\(validHex)")
         let badAsset = GitHubAsset(name: expectedAsset, browserDownloadURL: validURL, digest: nil)
         func candidateResult(_ assets: [GitHubAsset]) -> Result<ReleaseCandidate, Error> {
