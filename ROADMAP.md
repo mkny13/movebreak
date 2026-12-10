@@ -68,10 +68,10 @@ either found no defects or filed separate `type:bug` issues for each one:
 | Scan issue | Status | Bug issues |
 |---|---|---|
 | [#159](https://github.com/mkny13/movebreak/issues/159) | Completed ([#169](https://github.com/mkny13/movebreak/pull/169)) | None found |
-| [#160](https://github.com/mkny13/movebreak/issues/160) | Completed | [#173](https://github.com/mkny13/movebreak/issues/173), [#174](https://github.com/mkny13/movebreak/issues/174), [#175](https://github.com/mkny13/movebreak/issues/175) |
-| [#161](https://github.com/mkny13/movebreak/issues/161) | In progress | [#182](https://github.com/mkny13/movebreak/issues/182), [#183](https://github.com/mkny13/movebreak/issues/183), [#184](https://github.com/mkny13/movebreak/issues/184) |
-| [#162](https://github.com/mkny13/movebreak/issues/162) | Completed | [#166](https://github.com/mkny13/movebreak/issues/166) |
-| [#163](https://github.com/mkny13/movebreak/issues/163) | Completed | [#165](https://github.com/mkny13/movebreak/issues/165) |
+| [#160](https://github.com/mkny13/movebreak/issues/160) | Completed ([#181](https://github.com/mkny13/movebreak/pull/181); original PR #168 closed unmerged) | [#173](https://github.com/mkny13/movebreak/issues/173) (fixed by [#178](https://github.com/mkny13/movebreak/pull/178)), [#174](https://github.com/mkny13/movebreak/issues/174) (fixed by [#177](https://github.com/mkny13/movebreak/pull/177)), [#175](https://github.com/mkny13/movebreak/issues/175) (fixed by [#176](https://github.com/mkny13/movebreak/pull/176)) |
+| [#161](https://github.com/mkny13/movebreak/issues/161) | Completed ([#170](https://github.com/mkny13/movebreak/pull/170)) | [#182](https://github.com/mkny13/movebreak/issues/182) (fixed by [#188](https://github.com/mkny13/movebreak/pull/188)), [#183](https://github.com/mkny13/movebreak/issues/183) (fixed by [#187](https://github.com/mkny13/movebreak/pull/187)), [#184](https://github.com/mkny13/movebreak/issues/184) (fixed by [#186](https://github.com/mkny13/movebreak/pull/186)) |
+| [#162](https://github.com/mkny13/movebreak/issues/162) | Completed ([#167](https://github.com/mkny13/movebreak/pull/167)) | [#166](https://github.com/mkny13/movebreak/issues/166) (fixed by [#172](https://github.com/mkny13/movebreak/pull/172)) |
+| [#163](https://github.com/mkny13/movebreak/issues/163) | Completed ([#164](https://github.com/mkny13/movebreak/pull/164)) | [#165](https://github.com/mkny13/movebreak/issues/165) (fixed by [#171](https://github.com/mkny13/movebreak/pull/171)) |
 
 ## Completion criteria for the migration
 
