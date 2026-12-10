@@ -65,7 +65,7 @@ final class GroundworkRoutineProvider {
         }
 
         request = client.fetchRoutine(locationID: locationID, durationMinutes: duration) { [weak self] result in
-            guard let self else { return }
+            guard let self, self.generation == requestID else { return }
             let availability = self.cache.resolve(
                 result: result,
                 origin: origin,
