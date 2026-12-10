@@ -1084,7 +1084,7 @@ enum GroundworkSelfTests {
         let cases: [(String, Data, String)] = [
             ("omit schemaVersion", mutatedFixture { $0.removeValue(forKey: "schemaVersion") }, malformed),
             ("omit generatedAt", mutatedFixture { $0.removeValue(forKey: "generatedAt") }, malformed),
-            ("omit routine [DEFECT PIN: decodes as valid empty; spec expects malformed]", mutatedFixture { $0.removeValue(forKey: "routine") }, "success-empty"),
+            ("omit routine", mutatedFixture { $0.removeValue(forKey: "routine") }, malformed),
             ("unknown top-level field", mutatedFixture { $0["futureField"] = ["x": 1] }, "success"),
             ("empty routine id", mutateRoutine { $0["id"] = "" }, malformed),
             ("empty item id", mutateItem { $0["id"] = "" }, malformed),
