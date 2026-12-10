@@ -1194,7 +1194,7 @@ enum GroundworkSelfTests {
                 reporter.check("cancellation/late callback: immediate cancel reaches transport", t1.handles.first?.cancelled == true)
                 t1.complete(0, body: titled("Late"))
                 reporter.check("cancellation/late callback: cancelled late callback is not delivered", delivered1.isEmpty)
-                reporter.check("cancellation/late callback: cancelled late callback mutates cache [DEFECT PIN: spec expects no-cache]", title(c1) == "Late")
+                reporter.check("cancellation/late callback: cancelled late callback does not mutate cache", title(c1) == "no-cache")
 
                 // Cancel while the response is pending, after confirming nothing was delivered early.
                 let t2 = ScriptedTransport()
@@ -1229,7 +1229,7 @@ enum GroundworkSelfTests {
                 b2.complete(0, body: titled("Current"))
                 b1.complete(0, body: titled("Stale"))
                 reporter.check("cancellation/late callback: stale-after delivers only current once", deliveredB == ["Current"])
-                reporter.check("cancellation/late callback: stale-after overwrites cache [DEFECT PIN: spec expects Current]", expected: "Stale", actual: title(cb))
+                reporter.check("cancellation/late callback: stale-after preserves current in cache", expected: "Current", actual: title(cb))
                 try fixture.cleanup()
             } catch {
                 reporter.check("cancellation/late callback fixtures", false, detail: "\(error)")
