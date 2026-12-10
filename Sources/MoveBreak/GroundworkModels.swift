@@ -136,6 +136,22 @@ struct GroundworkRoutineResponse: Codable, Equatable {
     let generatedAt: Date
     let routine: GroundworkRoutine?
 
+    private enum CodingKeys: String, CodingKey { case schemaVersion, generatedAt, routine }
+
+    init(schemaVersion: Int, generatedAt: Date, routine: GroundworkRoutine?) {
+        self.schemaVersion = schemaVersion
+        self.generatedAt = generatedAt
+        self.routine = routine
+    }
+
+    // The routine key is required: absent is malformed, explicit null means empty.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+        generatedAt = try c.decode(Date.self, forKey: .generatedAt)
+        routine = try c.decodeNil(forKey: .routine) ? nil : c.decode(GroundworkRoutine.self, forKey: .routine)
+    }
+
     func validate() throws {
         guard schemaVersion == GroundworkSchema.version else {
             throw GroundworkModelError.unsupportedSchema(schemaVersion)
