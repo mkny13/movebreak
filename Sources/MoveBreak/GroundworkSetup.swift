@@ -84,7 +84,7 @@ enum GroundworkSetup {
     static func validateLocationID(_ value: String) -> Bool {
         guard (1...128).contains(value.count) else { return false }
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
-        return value.unicodeScalars.allSatisfy(allowed.contains)
+        return value.unicodeScalars.allSatisfy { $0.isASCII && allowed.contains($0) }
     }
 
     private static func writeError(_ message: String) {
