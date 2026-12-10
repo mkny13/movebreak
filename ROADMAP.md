@@ -60,6 +60,19 @@ The local fallback and history components remain intentional shipped behavior:
 Cached or local fallback content remains labeled honestly and is never presented as fresh
 Groundwork clinical validation.
 
+## Correctness scan dispositions (#158)
+
+Each correctness scan completed as part of [#158](https://github.com/mkny13/movebreak/issues/158)
+either found no defects or filed separate `type:bug` issues for each one:
+
+| Scan issue | Status | Bug issues |
+|---|---|---|
+| [#159](https://github.com/mkny13/movebreak/issues/159) | Completed ([#169](https://github.com/mkny13/movebreak/pull/169)) | None found |
+| [#160](https://github.com/mkny13/movebreak/issues/160) | Completed | [#173](https://github.com/mkny13/movebreak/issues/173), [#174](https://github.com/mkny13/movebreak/issues/174), [#175](https://github.com/mkny13/movebreak/issues/175) |
+| [#161](https://github.com/mkny13/movebreak/issues/161) | In progress | [#182](https://github.com/mkny13/movebreak/issues/182), [#183](https://github.com/mkny13/movebreak/issues/183), [#184](https://github.com/mkny13/movebreak/issues/184) |
+| [#162](https://github.com/mkny13/movebreak/issues/162) | Completed | [#166](https://github.com/mkny13/movebreak/issues/166) |
+| [#163](https://github.com/mkny13/movebreak/issues/163) | Completed | [#165](https://github.com/mkny13/movebreak/issues/165) |
+
 ## Completion criteria for the migration
 
 The umbrella is complete only after all five child implementations merge with their
