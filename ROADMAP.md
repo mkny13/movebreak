@@ -73,6 +73,12 @@ either found no defects or filed separate `type:bug` issues for each one:
 | [#162](https://github.com/mkny13/movebreak/issues/162) | Completed ([#167](https://github.com/mkny13/movebreak/pull/167)) | [#166](https://github.com/mkny13/movebreak/issues/166) (fixed by [#172](https://github.com/mkny13/movebreak/pull/172)) |
 | [#163](https://github.com/mkny13/movebreak/issues/163) | Completed ([#164](https://github.com/mkny13/movebreak/pull/164)) | [#165](https://github.com/mkny13/movebreak/issues/165) (fixed by [#171](https://github.com/mkny13/movebreak/pull/171)) |
 
+Verification (#190, following #189): all eight `type:bug` issues (#165, #166, #173, #174,
+#175, #182, #183, #184) are `CLOSED`, labelled `type:bug`, and were audited as distinct,
+non-duplicate defects. Each cites `file:line` evidence and a deterministic repro (#175 now
+cites `Routines.swift:59-67`, pre-fix `RoutineWindow.swift:66-78`, and the repro pinned at
+`GroundworkSelfTests.swift:1361`). #159 recorded "None found".
+
 ## Completion criteria for the migration
 
 The umbrella is complete only after all five child implementations merge with their
