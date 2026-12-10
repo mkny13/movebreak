@@ -974,7 +974,7 @@ enum GroundworkSelfTests {
             ("length 129", String(repeating: "a", count: 129), false),
             ("space", "a b", false), ("slash", "a/b", false),
             ("non-ASCII symbol", "a→b", false),
-            ("non-ASCII letter [DEFECT PIN: accepted; spec expects rejection]", "caf\u{e9}", true),
+            ("non-ASCII letter", "caf\u{e9}", false),
         ]
         for (name, value, expected) in idCases {
             reporter.check("configuration boundaries: location ID \(name)", expected: expected, actual: GroundworkSetup.validateLocationID(value))
