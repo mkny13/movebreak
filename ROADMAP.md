@@ -80,6 +80,26 @@ cites `Routines.swift:59-67`, pre-fix `RoutineWindow.swift:66-78`, and the repro
 `GroundworkSelfTests.swift:1361`). #159 recorded "None found".
 Re-verification #193 confirmed these dispositions and #160's merged scan evidence in PR #181 (merge commit `686fa1c` on `main`).
 
+### Routine/completion coverage index (#160)
+
+[PR #181](https://github.com/mkny13/movebreak/pull/181) merged as
+`686fa1c7a2ee4edcf70263894313887025c27106`, with a successful
+[verify check](https://github.com/mkny13/movebreak/actions/runs/48432118037/job/148761197771).
+The five groups below map to assertions in the integrated suites (source lines at `d3a4401`):
+
+| Boundary group | Owning suite and source locations | Named assertions |
+|---|---|---|
+| Saved-routine state | [DetectionSelfTests.swift](Sources/MoveBreak/DetectionSelfTests.swift), `runRoutineBoundaryCases`, lines 392–405 | “absent routines use seeds”; “undecodable routines use seeds without overwriting stored data”; “saved empty list stays empty after reload”; “empty routine persists but is not offered” |
+| Catalog-ID resolution | [DetectionSelfTests.swift](Sources/MoveBreak/DetectionSelfTests.swift), `runRoutineBoundaryCases`, lines 411–431 | “resolution skips missing IDs and retains pick and first-seen area order” (also checks all-missing IDs); “repeated picker inclusion does not duplicate IDs”; “picker removal restores empty routine” |
+| Local ordering | [DetectionSelfTests.swift](Sources/MoveBreak/DetectionSelfTests.swift), `runRoutineBoundaryCases`, lines 438–456 | “catalog grouping preserves area and within-area first appearance”; “local shuffle partitions \(exercises.count) picks without loss” (empty, singleton and mixed duplicate picks) |
+| Generated ordering | [GroundworkSelfTests.swift](Sources/MoveBreak/GroundworkSelfTests.swift), `runHUDDomainCases`, lines 689–692 | “generated shuffle preserves authored pause-before-walk order” |
+| Completion/warning invariants | [GroundworkSelfTests.swift](Sources/MoveBreak/GroundworkSelfTests.swift), `runHUDDomainCases`, lines 663–736; [DetectionSelfTests.swift](Sources/MoveBreak/DetectionSelfTests.swift), `runRoutineBoundaryCases`, lines 423–425 | “item warning applies only when its item is checked”; “partial completion excludes unchecked item and its supplied dose”; “warnings are absent for unchecked work and deduplicated in encounter order”; “blank or missing warning reasons reject completion without consuming the session”; “completion retains checked authored order, doses and trimmed required overrides only”; “unchecked items contribute no doses or warning overrides”; “duplicate snapshot IDs are rejected by completion validation” |
+
+Runner wiring: `DetectionSelfTests.run` calls `runRoutineBoundaryCases` (line 914),
+and `GroundworkSelfTests.run` calls `runHUDDomainCases` (line 1504).
+[SelfTest.swift](Sources/MoveBreak/SelfTest.swift) registers both suites (lines 9 and 13)
+and executes every registered suite (lines 32–36) through `--self-test` in the full build.
+
 ## Completion criteria for the migration
 
 The umbrella is complete only after all five child implementations merge with their
