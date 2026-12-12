@@ -78,6 +78,7 @@ Verification (#190, following #189): all eight `type:bug` issues (#165, #166, #1
 non-duplicate defects. Each cites `file:line` evidence and a deterministic repro (#175 now
 cites `Routines.swift:59-67`, pre-fix `RoutineWindow.swift:66-78`, and the repro pinned at
 `GroundworkSelfTests.swift:1361`). #159 recorded "None found".
+Re-verification #193 confirmed these dispositions and #160's merged scan evidence in PR #181 (merge commit `686fa1c` on `main`).
 
 ## Completion criteria for the migration
 
