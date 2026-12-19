@@ -288,15 +288,18 @@ unset before building, and the ephemeral keychain is cleaned up on exit.
 `.github/dependabot.yml` is also a reviewed workflow-adjacent surface: it requests weekly
 GitHub Actions updates from `/`, groups minor and patch updates, and leaves major updates
 ungrouped; no runtime package-manager ecosystem is configured.
-The release upload action `softprops/action-gh-release` is reviewed at v3.0.5 (commit
-`88b783939ccdbabad21b9a37510aed7fad5f2e60`, confirmed by peeling the annotated v3.0.5 tag).
-The [upstream v3.0.4…v3.0.5 comparison](https://github.com/softprops/action-gh-release/compare/v3.0.4...v3.0.5)
-was reviewed on 2026-12-04: the patch release fixes overlapping `files` globs uploading a path
-more than once, release-notes regeneration on reruns, unchanged-metadata and target update
-skipping, and draft discovery. `action.yml` changes only input description text; `runs.using:
-node24`, the entrypoint, inputs, and token defaults are unchanged. No runner, input, or
-credential migration is required, and our literal `MoveBreak.app.zip` file input is unaffected.
-MoveBreak executes the committed bundle and installs no npm dependencies.
+The release upload action `softprops/action-gh-release` is reviewed at v3.0.6 (commit
+`76df9a0d4636bcedaa4271df5a97749b18adabf5`, confirmed by peeling the annotated v3.0.6 tag).
+The [upstream v3.0.5…v3.0.6 comparison](https://github.com/softprops/action-gh-release/compare/v3.0.5...v3.0.6)
+was reviewed on 2026-12-19. This maintenance release updates `glob` from ^14.0.6 to ^15.0.0,
+its resolved dependencies including `minimatch` and `path-scurry`, and development dependencies;
+the committed minified `dist/index.js` bundle was regenerated. No action source files changed.
+`action.yml` is unchanged: `runs.using: node24`, `dist/index.js`, inputs, and token defaults
+remain the same. Upstream documents one publisher per release; our per-tag concurrency
+already serializes this workflow. No runner, input, or credential migration is indicated,
+and our literal `MoveBreak.app.zip` file input remains unchanged. MoveBreak executes the
+committed bundle and installs no npm dependencies. The minified bundle diff limits the
+granularity of this review; it is not a full behavioral or dependency security audit.
 The release boundary is unchanged: the `MoveBreak.app.zip` input, `github.token` binding,
 tag validation, permissions, step-scoped signing secrets, and ephemeral-keychain cleanup.
 Offline verification checks the exact workflow digest and rejection fixtures, but does not
@@ -394,7 +397,7 @@ drift/inventory audit and **not** CVE clearance.
 | Subprocess argument boundaries | `scripts/*.sh`, `.claude/hooks/guard_build_artifacts.py`, the gate's Python | The only Python `subprocess.run`/`check_output` calls are in the gate, use list arguments, no `shell=True`, and only fixed `git`/`bash` plus temp paths; the hook runs no subprocess. Shell scripts are hash-pinned. | Pass. |
 | Allowlists and denial cases | gate `SWIFT_PRIMITIVES`, `APPROVED`, existing negative fixtures | Added process primitives, untracked Swift, runtime imports, download-to-shell and mutable Actions are rejected. Limited: the gate file itself is exempt from `APPROVED` (it is the verifier) and is protected only by review; the build-artifact hook is advisory and fail-open (any error exits 0), not an authorization boundary. | Pass with limits. |
 | Workflow permissions and release secrets | `.github/workflows/build.yml`, `release.yml` | `contents: read` by default; `contents: write` only in the release job; `MACOS_CERT_P12`/`MACOS_CERT_PASSWORD` referenced only in release steps. Configuration inspected only; no secret values obtained. | Pass. |
-| Dependency inventory and pinned Actions | `Sources/MoveBreak/*.swift` imports, `Resources/Info.plist`, `dependabot.yml` | Runtime frameworks: AppKit, SwiftUI, Foundation, CoreAudio, Security, CryptoKit, Darwin; no third-party runtime dependency or manifest. Two Action pins: `actions/checkout@3d3c42e5...` and `softprops/action-gh-release@88b78393...` (v3.0.5; full SHAs); Dependabot covers `github-actions` weekly. | Pass (offline inventory only). |
+| Dependency inventory and pinned Actions | `Sources/MoveBreak/*.swift` imports, `Resources/Info.plist`, `dependabot.yml` | Runtime frameworks: AppKit, SwiftUI, Foundation, CoreAudio, Security, CryptoKit, Darwin; no third-party runtime dependency or manifest. Two Action pins: `actions/checkout@3d3c42e5...` and `softprops/action-gh-release@76df9a0d...` (v3.0.6; full SHAs); Dependabot covers `github-actions` weekly. | Pass (offline inventory only). |
 
 Verification at `79f84b0` plus this change: `./scripts/check_security_surface.sh --self-test`
 exit 0 (25 PASS lines), `./scripts/build_app.sh` exit 0, `./build/MoveBreak --self-test` exit 0
