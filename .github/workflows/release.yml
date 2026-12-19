@@ -89,8 +89,8 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent MoveBreak.app MoveBreak.app.zip
 
       - name: Create release
-        # softprops/action-gh-release v3.0.5; review release notes before updating this SHA.
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60
+        # softprops/action-gh-release v3.0.6; review release notes before updating this SHA.
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5
         with:
           files: MoveBreak.app.zip
         env:
