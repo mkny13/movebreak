@@ -77,7 +77,7 @@ jobs:
           unset MACOS_CERT_P12 MACOS_CERT_PASSWORD
 
           ./scripts/build_app.sh "MoveBreak Signing"
-          ditto -c -k --sequesterRsrc --keepParent MoveBreak.app MoveBreak.app.zip
+          ./scripts/package_app.sh MoveBreak.app MoveBreak.app.zip
 
       - name: Create release
         # softprops/action-gh-release v3.0.6; review release notes before updating this SHA.

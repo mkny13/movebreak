@@ -16,13 +16,14 @@ import tempfile
 APPROVED = {
     '.claude/hooks/guard_build_artifacts.py': 'b7f9feb1a7228d76dc2050c6610272190f5a4d4912888629a2f38e4f98e144f4',
     '.github/workflows/build.yml': '099707550d923a5ac730d69ab76bcb20f13b257301ea0802a45587cfe2631b56',
-    '.github/workflows/release.yml': 'e521c66125f0e615f8989c594f97486cd6e0acc1fa954ceb344acb7d65d48b34',
+    '.github/workflows/release.yml': 'b3a235d4372097088ba5ef8461c27132c90ad57fab413a8745f048cfc19aa912',
     '.github/dependabot.yml': '081d6f1bfe9f08a3a2cbf3f10355381b50f0e78dc3c640761249910adc464096',
-    'scripts/build_app.sh': 'ef9d651f1ba5b2034444ae752e34e09edca4d28b38c0c47cf91f7081455156cb',
+    'scripts/build_app.sh': '4c8374f663ad22b8aa5c288b87d520bf8c558c9ad06816c95a640a980dca05e6',
     'scripts/check_agent_context.sh': '46e34238f40ef6d8a98800f34156b252c03c5e13ee706ab3a7ec7bfad161befc',
     'scripts/check_architecture_docs.sh': 'f5980a50b85210d23ff7f2adddaa3bf6d0388a642ff8892eb4e81d802d0d0816',
     'scripts/check_documentation.sh': '19111a50a3f0ad954eeb7768c5bd22fe0a44607574884e609a73f47b7190ff0d',
     'scripts/install_login_item.sh': '3896266fb226d7ba7d78aad1bf7995ddf53b10992181a4c46c2fef635d842e29',
+    'scripts/package_app.sh': '421c10494b88d661427b4f2963864734af7a5e0687947a6cdea14b3fae6c5477',
     'scripts/stamp_version.sh': 'c971b45b0afc9447554f95319d425ba84f30d2004fa3cd0a16be38624609a73e',
     'scripts/test_health.sh': 'dd818ebe23c85d56080583d7e98ed41244151dd65d3b02805981757d35941f84',
 }
@@ -137,6 +138,49 @@ def build_self_test_fixtures(root):
                 print('PASS: build self-test success stays quiet and continues')
 
 
+def archive_round_trip_fixtures(root):
+    # Run the actual round-trip gate and packaging script on a small ad-hoc signed bundle.
+    source = (root / 'scripts/build_app.sh').read_text()
+    gate = source.split('echo "==> Verifying archive round trip"\n', 1)[1].split(
+        'echo "==> Archive round trip passed"', 1)[0]
+    for tampered in (False, True):
+        with tempfile.TemporaryDirectory(prefix='movebreak-archive-self-test-') as temporary:
+            fixture = Path(temporary)
+            scripts = fixture / 'scripts'
+            scripts.mkdir()
+            packager = scripts / 'package_app.sh'
+            packager.write_bytes((root / 'scripts/package_app.sh').read_bytes())
+            packager.chmod(0o755)
+            contents = fixture / 'MoveBreak.app/Contents'
+            (contents / 'MacOS').mkdir(parents=True)
+            (contents / 'Info.plist').write_bytes((root / 'Resources/Info.plist').read_bytes())
+            executable = contents / 'MacOS/MoveBreak'
+            executable.write_text('#!/bin/bash\n[ "$1" = "--help" ] || exit 99\n')
+            executable.chmod(0o755)
+            subprocess.run(['codesign', '--force', '--sign', '-', str(fixture / 'MoveBreak.app')],
+                           check=True, capture_output=True)
+            if tampered:
+                # Added after signing: the binary still runs, so only signature verification
+                # can reject this bundle.
+                (contents / 'Resources').mkdir(exist_ok=True)
+                (contents / 'Resources/tampered').write_text('added after signing\n')
+            temporary_root = fixture / 'tmp'
+            temporary_root.mkdir()
+            result = subprocess.run(
+                ['bash', '-c', 'set -euo pipefail\nAPP=MoveBreak.app\n' + gate + '\necho continued'],
+                cwd=fixture, capture_output=True, text=True,
+                env={**os.environ, 'TMPDIR': str(temporary_root)})
+            assert not any(temporary_root.iterdir()), 'round-trip temporary directory was not removed'
+            assert not (fixture / 'MoveBreak.app.zip').exists(), 'round trip left an archive behind'
+            if tampered:
+                assert result.returncode != 0 and 'continued' not in result.stdout, result
+                assert 'sealed resource is missing or invalid' in result.stderr, result
+                print('PASS: archive round trip rejects a bundle that fails codesign verification')
+            else:
+                assert result.returncode == 0 and result.stdout == 'continued\n', result
+                print('PASS: archive round trip accepts an intact signed bundle')
+
+
 def workflow_self_test_fixtures(root):
     # Pull-request CI must execute the self-test suite explicitly after the build step.
     workflow = (root / '.github/workflows/build.yml').read_text()
@@ -238,6 +282,7 @@ def fixtures():
     check(root)
     workflow_self_test_fixtures(root)
     build_self_test_fixtures(root)
+    archive_round_trip_fixtures(root)
     cases = [
         ('mutable action', '.github/workflows/build.yml', lambda s: s.replace('actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', 'actions/checkout@v7')),
         ('write permission', '.github/workflows/build.yml', lambda s: s.replace('contents: read', 'contents: write', 1)),
