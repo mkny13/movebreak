@@ -18,11 +18,12 @@ APPROVED = {
     '.github/workflows/build.yml': '099707550d923a5ac730d69ab76bcb20f13b257301ea0802a45587cfe2631b56',
     '.github/workflows/release.yml': 'b3a235d4372097088ba5ef8461c27132c90ad57fab413a8745f048cfc19aa912',
     '.github/dependabot.yml': '081d6f1bfe9f08a3a2cbf3f10355381b50f0e78dc3c640761249910adc464096',
-    'scripts/build_app.sh': '4c8374f663ad22b8aa5c288b87d520bf8c558c9ad06816c95a640a980dca05e6',
+    'scripts/build_app.sh': '609f1fcfa098f3d3f09a71913c410042dcfeba19abd85914f05934609abf9484',
     'scripts/check_agent_context.sh': '46e34238f40ef6d8a98800f34156b252c03c5e13ee706ab3a7ec7bfad161befc',
     'scripts/check_architecture_docs.sh': 'f5980a50b85210d23ff7f2adddaa3bf6d0388a642ff8892eb4e81d802d0d0816',
     'scripts/check_documentation.sh': '19111a50a3f0ad954eeb7768c5bd22fe0a44607574884e609a73f47b7190ff0d',
-    'scripts/install_login_item.sh': '3896266fb226d7ba7d78aad1bf7995ddf53b10992181a4c46c2fef635d842e29',
+    'scripts/check_login_item.sh': 'd3a97e88a6eff2b3c1cefb59435e31a1ca78a1336eff1edde93f4a94995a88d7',
+    'scripts/install_login_item.sh': 'f6842c4bab1564bd1a03840b36b29916aaf03c77385a8eec358795aa95fe4b52',
     'scripts/package_app.sh': '421c10494b88d661427b4f2963864734af7a5e0687947a6cdea14b3fae6c5477',
     'scripts/stamp_version.sh': 'c971b45b0afc9447554f95319d425ba84f30d2004fa3cd0a16be38624609a73e',
     'scripts/test_health.sh': 'dd818ebe23c85d56080583d7e98ed41244151dd65d3b02805981757d35941f84',
@@ -181,6 +182,42 @@ def archive_round_trip_fixtures(root):
                 print('PASS: archive round trip accepts an intact signed bundle')
 
 
+def login_item_fixtures(root):
+    source = (root / 'scripts/build_app.sh').read_text()
+    assert source.index('echo "==> Signing (identity: $IDENTITY)"') < source.index(
+        'echo "==> Checking login item installer"')
+    gate = source.split('echo "==> Checking login item installer"\n', 1)[1].split(
+        'echo "==> Login item installer check passed"', 1)[0]
+    with tempfile.TemporaryDirectory(prefix='movebreak-login-gate-') as temporary:
+        fixture = Path(temporary)
+        scripts = fixture / 'scripts'
+        scripts.mkdir()
+        stub = scripts / 'check_login_item.sh'
+        for status in (0, 23):
+            stub.write_text(
+                '#!/bin/bash\n'
+                '[ "$#" -eq 1 ] && [ "$1" = "--self-test" ] || exit 99\n'
+                f'exit {status}\n')
+            stub.chmod(0o755)
+            result = subprocess.run(
+                ['bash', '-c', 'set -euo pipefail\n' + gate + '\necho continued'],
+                cwd=fixture, capture_output=True, text=True)
+            assert result.returncode == status, result
+            assert result.stdout == ('continued\n' if status == 0 else ''), result
+        bad_plist = fixture / 'bad.plist'
+        bad_plist.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<plist version="1.0"><dict><key>Label</key><string>com.mike.movebreak</string>'
+            '<key>ProgramArguments</key><array><string>/bad & path</string></array>'
+            '</dict></plist>\n')
+        result = subprocess.run(
+            [str(root / 'scripts/check_login_item.sh'), '--validate-plist',
+             str(bad_plist), '/bad & path'], capture_output=True, text=True)
+        assert result.returncode != 0 and 'ampersand' in (result.stdout + result.stderr), result
+    print('PASS: build runs the login check and propagates failure')
+    print('PASS: login plist validation rejects an unescaped ampersand')
+
+
 def workflow_self_test_fixtures(root):
     # Pull-request CI must execute the self-test suite explicitly after the build step.
     workflow = (root / '.github/workflows/build.yml').read_text()
@@ -283,6 +320,7 @@ def fixtures():
     workflow_self_test_fixtures(root)
     build_self_test_fixtures(root)
     archive_round_trip_fixtures(root)
+    login_item_fixtures(root)
     cases = [
         ('mutable action', '.github/workflows/build.yml', lambda s: s.replace('actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', 'actions/checkout@v7')),
         ('write permission', '.github/workflows/build.yml', lambda s: s.replace('contents: read', 'contents: write', 1)),

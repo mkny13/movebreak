@@ -111,6 +111,10 @@ codesign --verify --strict "$ARCHIVE_DIR/extracted/MoveBreak.app"
 "$ARCHIVE_DIR/extracted/MoveBreak.app/Contents/MacOS/MoveBreak" --help >/dev/null
 echo "==> Archive round trip passed"
 
+echo "==> Checking login item installer"
+./scripts/check_login_item.sh --self-test
+echo "==> Login item installer check passed"
+
 if [ "$IDENTITY" = "-" ]; then
     echo
     echo "    Note: ad-hoc signed. Chrome will re-ask for Automation permission after"

@@ -31,6 +31,9 @@ if [ ! -x "$APP_BINARY" ]; then
 fi
 
 mkdir -p "$HOME/Library/LaunchAgents"
+APP_BINARY_XML="${APP_BINARY//&/&amp;}"
+APP_BINARY_XML="${APP_BINARY_XML//</&lt;}"
+APP_BINARY_XML="${APP_BINARY_XML//>/&gt;}"
 cat > "$PLIST" <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -40,7 +43,7 @@ cat > "$PLIST" <<PLIST_EOF
     <string>$LABEL</string>
     <key>ProgramArguments</key>
     <array>
-        <string>$APP_BINARY</string>
+        <string>$APP_BINARY_XML</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
