@@ -588,6 +588,14 @@ directory removed on exit, extracts it with `ditto -x -k`, requires
 Local builds, `verify`, PR CI and the release build therefore all exercise the archive command;
 `release.yml` then writes the published `MoveBreak.app.zip` with the same script.
 
+After assembly and signing, `build_app.sh` also runs `scripts/check_login_item.sh --self-test`,
+so the same check gates `verify`, PR CI, and release. It copies the login installer to temporary
+plain and XML-metacharacter (`&`, `<`, `>`) checkout paths, uses a temporary `HOME`, and verifies
+that a logging `launchctl` stub resolves first on `PATH` before installing and uninstalling.
+It checks the calls, lints the plist, verifies its label and exact binary argument, and requires
+an unescaped-ampersand plist to fail validation. No real login session is touched; the stub
+cannot establish that registration works with launchd.
+
 The self-test coordinator checks its suite
 manifest and runs focused detection, persistence, credential/security, and updater suites
 without requiring browser automation or network access. Each reporter records its case count;
