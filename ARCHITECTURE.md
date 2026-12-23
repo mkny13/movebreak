@@ -591,8 +591,8 @@ offline and reports the slowest suite and complete run.
 Audited on 2026-12-23 for [#200](https://github.com/mkny13/movebreak/issues/200) against revision
 `ca960dd`. No workflow, build script or verify command was changed.
 
-- **Effective `verify` command** (supplied in the audit's run prompt): `./scripts/build_app.sh`.
-  The operator's configuration file was not opened.
+- **Effective `verify` command**: effective operator command: unknown; none was supplied in the
+  run prompt. The operator's configuration file was not opened.
 - **Repository contract** (`.mahler/project.toml`, `[verify]`): `fast` and `full` are both
   `./scripts/build_app.sh`.
 - **PR CI** (`.github/workflows/build.yml`, job `verify`): `./scripts/build_app.sh`, then
@@ -600,7 +600,8 @@ Audited on 2026-12-23 for [#200](https://github.com/mkny13/movebreak/issues/200)
 
 "Built" means the gate produces the artifact; "exercised" means it runs or checks it. A SHA-256 pin
 in `scripts/check_security_surface.sh` detects edits to a script or workflow and does not count as
-running it.
+running it. The verify column describes the repository contract, not the unknown effective operator command;
+actual operator-gate coverage is unknown for every row.
 
 | Artifact/target | verify | PR CI | release-only |
 |---|---|---|---|
@@ -645,8 +646,9 @@ filter, and the `verify` job has no `if:`. Release steps and their pre-merge equ
 `Info.plist`), 5 (archive) and 6 (publication). Item 7 is not exercised by any gate or by the
 release. Items 1 and 2 are built before merge; item 8 is not applicable.
 
-**Owner decisions.** No `verify` change is proposed: all three gaps can be closed inside
-`scripts/build_app.sh`, which `verify` and PR CI already run.
+**Owner decisions.** No operator `verify` change is proposed without knowing its effective command:
+all three gaps can be closed inside `scripts/build_app.sh`, which the repository contract and PR CI
+already run.
 
 **Audit host note.** On the audit Mac, plain `./scripts/build_app.sh` failed in `swiftc`
 (`SwiftUIMacros` plugin not found): `swiftc` came from Xcode 27.3 while
