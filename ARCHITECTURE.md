@@ -292,6 +292,12 @@ stamper: it rejects any tag other than `vMAJOR.MINOR[.PATCH]`, writes
 reading back accepted tags and requiring malformed ones to fail without changing the file.
 Its reviewed digest in `APPROVED` is
 `c971b45b0afc9447554f95319d425ba84f30d2004fa3cd0a16be38624609a73e`.
+`scripts/package_app.sh [app-path] [zip-path]` (defaults `MoveBreak.app`, `MoveBreak.app.zip`) is
+the only archive command, `ditto -c -k --sequesterRsrc --keepParent`. It is pinned in `APPROVED`,
+needs no secrets, and is called by both `release.yml` and the `build_app.sh`
+[archive round-trip gate](#build-and-test-structure). The gate's `--self-test` fixtures run that
+gate block and packaging script on a throwaway ad-hoc signed bundle: an intact one passes, and one
+with a resource added after signing must fail `codesign --verify --strict`.
 `.github/dependabot.yml` is also a reviewed workflow-adjacent surface: it requests weekly
 GitHub Actions updates from `/`, groups minor and patch updates, and leaves major updates
 ungrouped; no runtime package-manager ecosystem is configured.
@@ -575,7 +581,14 @@ Verified 2026-11-14 on a clean tree at revision `88a7f7a00fe6fa2034d7ccdce601947
 
 `scripts/build_app.sh` compiles the tracked, documented Swift inventory directly with `swiftc`, targeting arm64
 macOS 14.4 and linking only system frameworks. It runs the CLI self-test before assembling
-and ad-hoc signing the application bundle. The self-test coordinator checks its suite
+and ad-hoc signing the application bundle. After signing (with whichever identity was passed), the
+archive round-trip gate packages the bundle with `scripts/package_app.sh` into a temporary
+directory removed on exit, extracts it with `ditto -x -k`, requires
+`codesign --verify --strict` to pass on the extracted bundle, and runs its binary with `--help`.
+Local builds, `verify`, PR CI and the release build therefore all exercise the archive command;
+`release.yml` then writes the published `MoveBreak.app.zip` with the same script.
+
+The self-test coordinator checks its suite
 manifest and runs focused detection, persistence, credential/security, and updater suites
 without requiring browser automation or network access. Each reporter records its case count;
 the coordinator emits stable per-suite inventory and elapsed-time summaries plus a complete-run
@@ -613,7 +626,10 @@ actual operator-gate coverage is unknown for every row.
 **Since the audit:** [#202](https://github.com/mkny13/movebreak/issues/202) closed the version-stamp
 gap (row 4 and the "Validate tag and stamp version" release step). `./scripts/build_app.sh`, and so
 `verify` and PR CI, now exercises `scripts/stamp_version.sh` as described under
-[Security-surface review gate](#security-surface-review-gate). The tables below record `ca960dd`.
+[Security-surface review gate](#security-surface-review-gate).
+[#201](https://github.com/mkny13/movebreak/issues/201) closed the archive gap (rows 2 and 5 and the
+`ditto` release step) with the archive round-trip gate described above. The tables below record
+`ca960dd`.
 
 | Artifact/target | verify | PR CI | release-only |
 |---|---|---|---|

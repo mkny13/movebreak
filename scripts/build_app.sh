@@ -101,6 +101,16 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 echo "==> Signing (identity: $IDENTITY)"
 codesign --force --sign "$IDENTITY" "$APP"
 
+echo "==> Verifying archive round trip"
+# Same packaging script release.yml runs; the archive lives only in a temporary directory.
+ARCHIVE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/movebreak-archive.XXXXXX")"
+trap 'rm -rf "$ARCHIVE_DIR" ${STAMP_DIR:+"$STAMP_DIR"}' EXIT
+./scripts/package_app.sh "$APP" "$ARCHIVE_DIR/MoveBreak.app.zip"
+ditto -x -k "$ARCHIVE_DIR/MoveBreak.app.zip" "$ARCHIVE_DIR/extracted"
+codesign --verify --strict "$ARCHIVE_DIR/extracted/MoveBreak.app"
+"$ARCHIVE_DIR/extracted/MoveBreak.app/Contents/MacOS/MoveBreak" --help >/dev/null
+echo "==> Archive round trip passed"
+
 if [ "$IDENTITY" = "-" ]; then
     echo
     echo "    Note: ad-hoc signed. Chrome will re-ask for Automation permission after"
