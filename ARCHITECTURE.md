@@ -586,6 +586,78 @@ generous multiplier and fixed grace period; callers can override the repeat coun
 relative bound, or an explicit ceiling for slower automation hosts. The runner remains entirely
 offline and reports the slowest suite and complete run.
 
+### Shipped-artifact gate coverage audit #200
+
+Audited on 2026-12-23 for [#200](https://github.com/mkny13/movebreak/issues/200) against revision
+`ca960dd`. No workflow, build script or verify command was changed.
+
+- **Effective `verify` command**: effective operator command: unknown; none was supplied in the
+  run prompt. The operator's configuration file was not opened.
+- **Repository contract** (`.mahler/project.toml`, `[verify]`): `fast` and `full` are both
+  `./scripts/build_app.sh`.
+- **PR CI** (`.github/workflows/build.yml`, job `verify`): `./scripts/build_app.sh`, then
+  `./build/MoveBreak --self-test`.
+
+"Built" means the gate produces the artifact; "exercised" means it runs or checks it. A SHA-256 pin
+in `scripts/check_security_surface.sh` detects edits to a script or workflow and does not count as
+running it. The verify column describes the repository contract, not the unknown effective operator command;
+actual operator-gate coverage is unknown for every row.
+
+| Artifact/target | verify | PR CI | release-only |
+|---|---|---|---|
+| 1. `build/MoveBreak` arm64 executable | Built: `swiftc -O … -target arm64-apple-macosx14.4 … -o build/MoveBreak` in `scripts/build_app.sh`. Exercised: `./scripts/check_documentation.sh ./build/MoveBreak` (runs `--help`) and `./build/MoveBreak --self-test`, both in that script. | Built and exercised: `./scripts/build_app.sh`, then a second `./build/MoveBreak --self-test`, in `.github/workflows/build.yml`. | Not applicable: gated before merge. `.github/workflows/release.yml` rebuilds it through `./scripts/build_app.sh "MoveBreak Signing"`. |
+| 2. Ad-hoc signed `MoveBreak.app` | Built: `cp build/MoveBreak …`, `cp Resources/Info.plist …`, `codesign --force --sign "$IDENTITY" "$APP"` with identity `-` in `scripts/build_app.sh`. Exercised: uncovered; never launched or `codesign --verify`d ([#201](https://github.com/mkny13/movebreak/issues/201)). | Built: `./scripts/build_app.sh` in `.github/workflows/build.yml`. Exercised: uncovered ([#201](https://github.com/mkny13/movebreak/issues/201)). | Not applicable: `.github/workflows/release.yml` passes a certificate identity (row 3), so no ad-hoc bundle ships from a release. |
+| 3. `MoveBreak Signing` certificate-signed `MoveBreak.app` | Uncovered by design: `./scripts/build_app.sh` with no argument signs ad-hoc; only the shared `codesign` line runs, with `-`. | Uncovered by design: `.github/workflows/build.yml` runs `./scripts/build_app.sh` with no identity and holds no signing secrets. | Built: `./scripts/build_app.sh "MoveBreak Signing"` in `.github/workflows/release.yml`. Exercised: uncovered; no `codesign --verify` or launch of the signed bundle. |
+| 4. Version-stamped `Info.plist` (tag validation plus `plutil -replace`) | Uncovered: `scripts/build_app.sh` copies the unstamped file; `./scripts/check_security_surface.sh --self-test` only mutates the workflow text ([#202](https://github.com/mkny13/movebreak/issues/202)). | Uncovered: `.github/workflows/build.yml` runs no tag validation or stamping ([#202](https://github.com/mkny13/movebreak/issues/202)). | Built: tag regex and `plutil -replace CFBundleShortVersionString` / `CFBundleVersion` in `.github/workflows/release.yml`. Exercised: uncovered; the stamped values are never read back ([#202](https://github.com/mkny13/movebreak/issues/202)). |
+| 5. `MoveBreak.app.zip` | Uncovered: `scripts/build_app.sh` creates no archive ([#201](https://github.com/mkny13/movebreak/issues/201)). | Uncovered: `.github/workflows/build.yml` creates no archive ([#201](https://github.com/mkny13/movebreak/issues/201)). | Built: `ditto -c -k --sequesterRsrc --keepParent MoveBreak.app MoveBreak.app.zip` in `.github/workflows/release.yml`. Exercised: uncovered; not extracted or verified before upload ([#201](https://github.com/mkny13/movebreak/issues/201)). |
+| 6. GitHub Release publication | Not applicable: `scripts/build_app.sh` publishes nothing, and `.mahler/project.toml` `[release]` bars agents from publishing. | Not applicable: `.github/workflows/build.yml` grants only `contents: read`. | Exercised: `softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5` with `files: MoveBreak.app.zip` in `.github/workflows/release.yml`. |
+| 7. Login LaunchAgent plist from `scripts/install_login_item.sh` | Uncovered: `scripts/build_app.sh` never runs the installer; only its SHA-256 is pinned ([#203](https://github.com/mkny13/movebreak/issues/203)). | Uncovered: `.github/workflows/build.yml` never runs the installer ([#203](https://github.com/mkny13/movebreak/issues/203)). | Uncovered: `.github/workflows/release.yml` never runs the installer either; it first runs on the user's Mac ([#203](https://github.com/mkny13/movebreak/issues/203)). |
+| 8. Other targets (x86_64 or universal, DMG/PKG, notarized build, SwiftPM/Xcode target) | Not applicable: none ships. `scripts/build_app.sh` has one `-target arm64-apple-macosx14.4` and no `hdiutil`, `pkgbuild`, `notarytool` or `xcodebuild`; its security gate rejects package manifests. | Not applicable: `.github/workflows/build.yml` defines no other target. | Not applicable: `.github/workflows/release.yml` uploads only `MoveBreak.app.zip` and has no other packaging or notarization step. |
+
+**Candidate gaps.** All three are confirmed:
+
+- Archive: [#201](https://github.com/mkny13/movebreak/issues/201).
+- Version stamp: [#202](https://github.com/mkny13/movebreak/issues/202).
+- Login item: [#203](https://github.com/mkny13/movebreak/issues/203). A manual run with a temporary
+  `HOME` and a stub `launchctl` also showed that a checkout path containing `&` produces a plist
+  that fails `plutil -lint` while the installer exits 0.
+
+The other `uncovered` cells need no separate issue. Certificate signing (row 3) depends on secrets
+that are deliberately absent from `verify` and PR CI. A failed `codesign --sign` already stops the
+release script, and #201's proposed shared packaging script would add `codesign --verify --strict`
+to the release too. Launching the menu-bar UI from the bundle (row 2) needs a desktop session; #201
+covers the headless signature and `--help` checks.
+
+**PR CI trigger facts.** `pull_request` in `.github/workflows/build.yml` has no path or branch
+filter, and the `verify` job has no `if:`. Release steps and their pre-merge equivalents:
+
+| Release step (`.github/workflows/release.yml`) | Pre-merge equivalent |
+|---|---|
+| Checkout | Yes: the same pinned `actions/checkout`. |
+| Validate tag and stamp version | None (#202). |
+| Select Xcode | Yes: the same `sudo xcode-select -s /Applications/Xcode.app`. |
+| Check security surface | Yes: `scripts/build_app.sh` runs `./scripts/check_security_surface.sh --self-test`. |
+| Import signing identity | None, by design. |
+| `./scripts/build_app.sh "MoveBreak Signing"` | Partial: the same script with an ad-hoc identity. |
+| `ditto` archive | None (#201). |
+| Create release | None, by design. |
+
+**First built or exercised only at release:** items 3 (certificate-signed app), 4 (stamped
+`Info.plist`), 5 (archive) and 6 (publication). Item 7 is not exercised by any gate or by the
+release. Items 1 and 2 are built before merge; item 8 is not applicable.
+
+**Owner decisions.** No operator `verify` change is proposed without knowing its effective command:
+all three gaps can be closed inside `scripts/build_app.sh`, which the repository contract and PR CI
+already run.
+
+**Audit host note.** On the audit Mac, plain `./scripts/build_app.sh` failed in `swiftc`
+(`SwiftUIMacros` plugin not found): `swiftc` came from Xcode 27.3 while
+`xcrun --show-sdk-path` returned the CommandLineTools SDK. It passed with
+`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` and
+`SDKROOT=$(xcrun --sdk macosx --show-sdk-path)`. `DEVELOPER_DIR=/Library/Developer/CommandLineTools`
+alone failed with the same plugin error. This is a host toolchain matter, not an artifact coverage
+gap.
+
 ## Module inventory
 
 <!-- architecture-module-inventory:start -->
