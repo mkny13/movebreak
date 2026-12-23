@@ -32,6 +32,34 @@ echo "==> Checking repository agent context"
 echo "==> Checking architecture documentation"
 ./scripts/check_architecture_docs.sh
 
+echo "==> Checking version stamping"
+# The same script release.yml runs, exercised on a temporary copy only.
+STAMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/movebreak-stamp.XXXXXX")"
+trap 'rm -rf "$STAMP_DIR"' EXIT
+STAMP_PLIST="$STAMP_DIR/Info.plist"
+for TAG in v1.2 v1.2.3; do
+    cp Resources/Info.plist "$STAMP_PLIST"
+    ./scripts/stamp_version.sh "$TAG" 4242 "$STAMP_PLIST"
+    plutil -lint "$STAMP_PLIST"
+    SHORT_VERSION="$(plutil -extract CFBundleShortVersionString raw -o - "$STAMP_PLIST")"
+    BUILD_VERSION="$(plutil -extract CFBundleVersion raw -o - "$STAMP_PLIST")"
+    if [ "$SHORT_VERSION" != "${TAG#v}" ] || [ "$BUILD_VERSION" != "4242" ]; then
+        echo "version stamp FAILED for $TAG: got '$SHORT_VERSION' build '$BUILD_VERSION'" >&2
+        exit 1
+    fi
+done
+cp Resources/Info.plist "$STAMP_PLIST"
+for TAG in v1 v1.2.3.4 vabc; do
+    if ./scripts/stamp_version.sh "$TAG" 4242 "$STAMP_PLIST" >/dev/null 2>&1; then
+        echo "version stamp FAILED: accepted malformed tag $TAG" >&2
+        exit 1
+    fi
+    if ! cmp -s Resources/Info.plist "$STAMP_PLIST"; then
+        echo "version stamp FAILED: rejected tag $TAG still modified the plist" >&2
+        exit 1
+    fi
+done
+
 # NUL-delimited tracked inputs only; the gates reject missing, untracked, symlinked,
 # or undocumented sources before this list reaches swiftc.
 SOURCES=()

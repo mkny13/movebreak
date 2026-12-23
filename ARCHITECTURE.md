@@ -282,9 +282,16 @@ indirect download/execute sequences, alternate workflows, permission changes, or
 references cannot slip through a partial shell/YAML parser. The workflows' reviewed Actions
 are full commit SHA pins with human-readable version comments. Verification in
 `.github/workflows/build.yml` is read-only and secret-free. Only the tag-gated release job in
-`.github/workflows/release.yml` has `contents: write`; strict numeric tag validation and a
-security check precede the step-scoped signing secrets. The certificate and password are
+`.github/workflows/release.yml` has `contents: write`; a security check and then strict numeric
+tag validation precede the step-scoped signing secrets. The certificate and password are
 unset before building, and the ephemeral keychain is cleaned up on exit.
+`scripts/stamp_version.sh <tag> <build-number> <plist>` is the only tag validator and version
+stamper: it rejects any tag other than `vMAJOR.MINOR[.PATCH]`, writes
+`CFBundleShortVersionString` and `CFBundleVersion` with `plutil`, and lints the result.
+`release.yml` runs it on `Resources/Info.plist`; `build_app.sh` runs it only on a temporary copy,
+reading back accepted tags and requiring malformed ones to fail without changing the file.
+Its reviewed digest in `APPROVED` is
+`c971b45b0afc9447554f95319d425ba84f30d2004fa3cd0a16be38624609a73e`.
 `.github/dependabot.yml` is also a reviewed workflow-adjacent surface: it requests weekly
 GitHub Actions updates from `/`, groups minor and patch updates, and leaves major updates
 ungrouped; no runtime package-manager ecosystem is configured.
@@ -602,6 +609,11 @@ Audited on 2026-12-23 for [#200](https://github.com/mkny13/movebreak/issues/200)
 in `scripts/check_security_surface.sh` detects edits to a script or workflow and does not count as
 running it. The verify column describes the repository contract, not the unknown effective operator command;
 actual operator-gate coverage is unknown for every row.
+
+**Since the audit:** [#202](https://github.com/mkny13/movebreak/issues/202) closed the version-stamp
+gap (row 4 and the "Validate tag and stamp version" release step). `./scripts/build_app.sh`, and so
+`verify` and PR CI, now exercises `scripts/stamp_version.sh` as described under
+[Security-surface review gate](#security-surface-review-gate). The tables below record `ca960dd`.
 
 | Artifact/target | verify | PR CI | release-only |
 |---|---|---|---|

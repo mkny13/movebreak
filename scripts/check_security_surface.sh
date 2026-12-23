@@ -16,13 +16,14 @@ import tempfile
 APPROVED = {
     '.claude/hooks/guard_build_artifacts.py': 'b7f9feb1a7228d76dc2050c6610272190f5a4d4912888629a2f38e4f98e144f4',
     '.github/workflows/build.yml': '099707550d923a5ac730d69ab76bcb20f13b257301ea0802a45587cfe2631b56',
-    '.github/workflows/release.yml': '1f07eb16f3beb4fe103b6688b91ce207a98dabd1379f5712dfe9080cbc519383',
+    '.github/workflows/release.yml': 'e521c66125f0e615f8989c594f97486cd6e0acc1fa954ceb344acb7d65d48b34',
     '.github/dependabot.yml': '081d6f1bfe9f08a3a2cbf3f10355381b50f0e78dc3c640761249910adc464096',
-    'scripts/build_app.sh': '90ca2c4437228264a817767d5060017469e5147b1b135a8b7cd7319615a56ec4',
+    'scripts/build_app.sh': 'ef9d651f1ba5b2034444ae752e34e09edca4d28b38c0c47cf91f7081455156cb',
     'scripts/check_agent_context.sh': '46e34238f40ef6d8a98800f34156b252c03c5e13ee706ab3a7ec7bfad161befc',
     'scripts/check_architecture_docs.sh': 'f5980a50b85210d23ff7f2adddaa3bf6d0388a642ff8892eb4e81d802d0d0816',
     'scripts/check_documentation.sh': '19111a50a3f0ad954eeb7768c5bd22fe0a44607574884e609a73f47b7190ff0d',
     'scripts/install_login_item.sh': '3896266fb226d7ba7d78aad1bf7995ddf53b10992181a4c46c2fef635d842e29',
+    'scripts/stamp_version.sh': 'c971b45b0afc9447554f95319d425ba84f30d2004fa3cd0a16be38624609a73e',
     'scripts/test_health.sh': 'dd818ebe23c85d56080583d7e98ed41244151dd65d3b02805981757d35941f84',
 }
 FRAMEWORKS = {'AppKit', 'SwiftUI', 'Foundation', 'CoreAudio', 'Security', 'CryptoKit', 'Darwin'}
@@ -241,7 +242,7 @@ def fixtures():
         ('mutable action', '.github/workflows/build.yml', lambda s: s.replace('actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', 'actions/checkout@v7')),
         ('write permission', '.github/workflows/build.yml', lambda s: s.replace('contents: read', 'contents: write', 1)),
         ('verification secret', '.github/workflows/build.yml', lambda s: s.replace('  verify:\n', '  verify:\n    env:\n      TOKEN: ${{ secrets.MACOS_CERT_P12 }}\n')),
-        ('release validation', '.github/workflows/release.yml', lambda s: s.replace('Release tag must match vMAJOR.MINOR or vMAJOR.MINOR.PATCH', 'Release tag bypass')),
+        ('release validation', 'scripts/stamp_version.sh', lambda s: s.replace('{1,2}', '*')),
         ('manifest', 'Package.swift', lambda s: '// unexpected package'),
         ('ignored manifest', 'nested/package.json', lambda s: '{}'),
         ('vendor root', 'vendor/library.txt', lambda s: 'dependency'),
