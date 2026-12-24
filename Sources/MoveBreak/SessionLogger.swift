@@ -128,26 +128,32 @@ final class SessionLogger {
             throw SessionLoggerError.writeFailed("History target is outside application support")
         }
         do {
-            try PrivateFileStore(directoryURL: supportDir).append(data, to: target.lastPathComponent)
+            try PrivateFileStore(directoryURL: supportDir).append(
+                data, to: target.lastPathComponent, onNewLine: true)
         } catch { throw SessionLoggerError.writeFailed(error.localizedDescription) }
     }
 
     func readHistory() throws -> [SessionRecord] {
-        let data: Data
-        do {
-            guard let stored = try PrivateFileStore(directoryURL: supportDir).read(logFile.lastPathComponent) else { return [] }
-            data = stored
-        } catch { throw SessionLoggerError.readFailed(error.localizedDescription) }
-        var records: [SessionRecord] = []
-        for line in data.split(separator: UInt8(ascii: "\n")) where !line.isEmpty {
-            do { records.append(try decoder.decode(SessionRecord.self, from: Data(line))) }
+        try historyLines().map { line in
+            do { return try decoder.decode(SessionRecord.self, from: line) }
             catch { throw SessionLoggerError.decodingFailed(error.localizedDescription) }
         }
-        return records
+    }
+
+    private func historyLines() throws -> [Data] {
+        do {
+            let data = try PrivateFileStore(directoryURL: supportDir).read(logFile.lastPathComponent) ?? Data()
+            return data.split(separator: UInt8(ascii: "\n")).map { Data($0) }
+        } catch { throw SessionLoggerError.readFailed(error.localizedDescription) }
     }
 
     private func appendIfNeeded(_ record: SessionRecord) throws {
-        if knownHistoryIDs == nil { knownHistoryIDs = Set(try readHistory().map(\.id)) }
+        if knownHistoryIDs == nil {
+            // A damaged line stays in the file, but must not block saving new completions.
+            knownHistoryIDs = Set(try historyLines().compactMap {
+                try? decoder.decode(SessionRecord.self, from: $0).id
+            })
+        }
         guard knownHistoryIDs?.contains(record.id) == false else { return }
         try append(record)
         knownHistoryIDs?.insert(record.id)
