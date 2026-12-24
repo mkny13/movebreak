@@ -147,14 +147,28 @@ final class Updater {
     let assetName: String = defaultAssetName
     private let checkInterval: TimeInterval = 24 * 60 * 60
 
-    private var checkTimer: Timer?
+    private let installRetryInterval: TimeInterval = 60 * 60
+
+    private(set) var checkTimer: Timer?
     private var isBusy = false
     private var stagedAppURL: URL?
     private var stagedVersion: String?
+    private var nextInstallAttempt = Date.distantPast
 
     /// Injectable for offline testing.
     var runningSignerInspector: () -> Result<CodeSigningIdentity, Error> = {
         CodeSigningPolicy.inspectRunningApp()
+    }
+    var now: () -> Date = Date.init
+    var replaceBundle: (_ current: URL, _ staged: URL) throws -> Void = { current, staged in
+        try FileManager.default.replaceItem(
+            at: current, withItemAt: staged, backupItemName: nil, options: [], resultingItemURL: nil
+        )
+    }
+    var openInstalledApp: (URL, @escaping (Error?) -> Void) -> Void = { appURL, completion in
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: appURL, configuration: config) { _, error in completion(error) }
     }
 
     func start() {
@@ -166,6 +180,10 @@ final class Updater {
         }
 
         checkForUpdate()
+        startCheckTimer()
+    }
+
+    func startCheckTimer() {
         checkTimer = Timer.scheduledTimer(withTimeInterval: checkInterval, repeats: true) { [weak self] _ in
             self?.checkForUpdate()
         }
@@ -175,9 +193,23 @@ final class Updater {
     /// Cheap to call often — a no-op unless a verified update is staged and now is a safe
     /// moment to install it.
     func installStagedUpdateIfPossible() {
-        guard !isBusy, let stagedAppURL, isSafeToInstall?() == true else { return }
+        guard !isBusy, let stagedAppURL, now() >= nextInstallAttempt, isSafeToInstall?() == true else { return }
+        guard FileManager.default.fileExists(atPath: stagedAppURL.path) else {
+            log("staged update is missing — will stage it again at the next check")
+            setStagedApp(nil, version: nil)
+            return
+        }
         performSwapAndRelaunch(from: stagedAppURL)
     }
+
+    /// The one place the staged app changes. A forgotten version can be staged again.
+    func setStagedApp(_ appURL: URL?, version: String?) {
+        stagedAppURL = appURL
+        stagedVersion = version
+        nextInstallAttempt = .distantPast
+    }
+
+    var hasStagedApp: Bool { stagedAppURL != nil }
 
     private var onCheckFinished: (() -> Void)?
 
@@ -258,6 +290,8 @@ final class Updater {
         }
 
         log("found \(candidate.tagName), currently on \(currentVersion) — staging")
+        // Staging wipes the previous workspace, including any older app still waiting there.
+        setStagedApp(nil, version: nil)
         stage(candidate: candidate, runningSigner: runningSigner)
     }
 
@@ -345,8 +379,7 @@ final class Updater {
             onMain {
                 switch outcome {
                 case .success(let appURL):
-                    self.stagedAppURL = appURL
-                    self.stagedVersion = candidate.tagName
+                    self.setStagedApp(appURL, version: candidate.tagName)
                     self.log("staged \(candidate.tagName), will install once idle")
                 case .failure(let message):
                     self.log("stage failed: \(message)")
@@ -490,32 +523,25 @@ final class Updater {
     // MARK: - Install
 
     private func performSwapAndRelaunch(from stagedURL: URL) {
-        isBusy = true
-        checkTimer?.invalidate()
+        isBusy = true // Also keeps the daily check from overlapping the install.
 
         let currentURL = URL(fileURLWithPath: Bundle.main.bundlePath)
         do {
-            try FileManager.default.replaceItem(
-                at: currentURL, withItemAt: stagedURL,
-                backupItemName: nil, options: [], resultingItemURL: nil
-            )
+            try replaceBundle(currentURL, stagedURL)
         } catch {
-            log("install failed: \(error.localizedDescription) — will retry once idle again")
+            log("install failed: \(error.localizedDescription) — will retry in an hour or later, once idle")
+            nextInstallAttempt = now().addingTimeInterval(installRetryInterval)
             isBusy = false
-            checkTimer = Timer.scheduledTimer(withTimeInterval: checkInterval, repeats: true) { [weak self] _ in
-                self?.checkForUpdate()
-            }
             return
         }
 
         log("installed \(stagedVersion ?? "update"), relaunching")
+        setStagedApp(nil, version: nil)
         relaunch(at: currentURL)
     }
 
     private func relaunch(at appURL: URL) {
-        let config = NSWorkspace.OpenConfiguration()
-        config.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: appURL, configuration: config) { [weak self] _, error in
+        openInstalledApp(appURL) { [weak self] error in
             onMain {
                 guard let self else { return }
                 if let error {

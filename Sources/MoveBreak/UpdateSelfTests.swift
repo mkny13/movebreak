@@ -40,6 +40,63 @@ enum UpdateSelfTests {
         return reporter.failureCount
     }
 
+    /// Every replacement and relaunch is injected: no real bundle is touched.
+    private static func runInstallRetryCases() -> Int {
+        let reporter = SelfTestReporter()
+        let fixture = SelfTestTemporaryDirectory(prefix: "movebreak-install-retry")
+        do {
+            try fixture.create()
+            var clock = Date(timeIntervalSince1970: 1_800_000_000)
+            var attempts = 0
+            var failure: Error? = CocoaError(.fileWriteNoPermission)
+            var relaunches = 0
+            let updater = Updater()
+            updater.now = { clock }
+            updater.isSafeToInstall = { true }
+            updater.replaceBundle = { _, _ in
+                attempts += 1
+                if let failure { throw failure }
+            }
+            updater.openInstalledApp = { _, completion in
+                relaunches += 1
+                completion(CocoaError(.executableLoad))
+            }
+            updater.startCheckTimer()
+            defer { updater.checkTimer?.invalidate() }
+            let timer = updater.checkTimer
+            let dailyCheck = timer?.fireDate
+
+            updater.setStagedApp(fixture.url, version: "v9.9")
+            for _ in 0..<3 {
+                updater.installStagedUpdateIfPossible()
+                clock.addTimeInterval(2)
+            }
+            reporter.check("failed install is not retried on every poll", attempts == 1)
+            reporter.check("failed install keeps the staged app", updater.hasStagedApp)
+            clock.addTimeInterval(60 * 60)
+            updater.installStagedUpdateIfPossible()
+            reporter.check("failed install is retried after the delay", attempts == 2)
+
+            updater.setStagedApp(fixture.url.appendingPathComponent("gone.app"), version: "v9.9")
+            updater.installStagedUpdateIfPossible()
+            reporter.check("missing staged app is forgotten without an install attempt",
+                           attempts == 2 && !updater.hasStagedApp)
+
+            failure = nil
+            updater.setStagedApp(fixture.url, version: "v9.9")
+            updater.installStagedUpdateIfPossible()
+            updater.installStagedUpdateIfPossible()
+            reporter.check("failed relaunch does not reinstall the consumed app",
+                           attempts == 3 && relaunches == 1 && !updater.hasStagedApp)
+            reporter.check("installs never stop or postpone the daily check",
+                           timer?.isValid == true && updater.checkTimer === timer && timer?.fireDate == dailyCheck)
+        } catch {
+            reporter.check("install retry fixture", false, detail: "\(error)")
+        }
+        try? fixture.cleanup()
+        return reporter.failureCount
+    }
+
     // MARK: - External Process and Pipe Lifecycle Cases
 
     private static func runProcessRunnerCases() -> Int {
@@ -1329,6 +1386,7 @@ enum UpdateSelfTests {
         print("Updater download completion and timeout ownership")
         failures += runDownloadLifecycleCases()
         failures += runStagingOrderCases()
+        failures += runInstallRetryCases()
         print("")
         print("Automatic update trust boundary, staging containment & code signature verification")
         failures += runUpdateTrustCases()
