@@ -1,18 +1,24 @@
 import AppKit
 import SwiftUI
 
-final class RoutineWindowController {
+final class RoutineWindowController: NSObject, NSWindowDelegate {
     private var panel: FloatingPanel?
     private var tracker: RoutineSessionTracker?
     private var pendingCompletion: RoutineCompletion?
     var onFinish: ((RoutineCompletion, @escaping (Result<Void, Error>) -> Void) -> Void)?
+    /// Runs once when the checklist is finished or closed, not when another replaces it.
+    var onClose: (() -> Void)?
+    /// Injectable so tests never put a window on screen.
+    var presentPanel: (FloatingPanel) -> Void = { $0.present() }
 
     func show(_ routine: Routine) {
-        close()
+        panel?.delegate = nil
+        panel?.close()
         let tracker = RoutineSessionTracker(routine: routine)
         self.tracker = tracker
         pendingCompletion = nil
         let panel = FloatingPanel(size: NSSize(width: 430, height: 640), title: routine.title)
+        panel.delegate = self
         panel.setContent(RoutineView(routine: routine) { [weak self] checked, doses, reasons, saved in
             guard let self else { return }
             if self.pendingCompletion == nil {
@@ -28,23 +34,72 @@ final class RoutineWindowController {
             }
             onFinish(completion) { [weak self] result in
                 onMain {
-                    if case .success = result { self?.close() }
+                    // A slow save must not close a checklist opened since.
+                    if case .success = result, self?.tracker === tracker { self?.close() }
                     saved(result)
                 }
             }
         })
-        panel.present()
         self.panel = panel
+        presentPanel(panel)
     }
 
     func close() {
         panel?.close()
+    }
+
+    /// Also covers the title-bar close button, which never calls `close()`.
+    func windowWillClose(_ notification: Notification) {
         panel = nil
         tracker = nil
         pendingCompletion = nil
+        onClose?()
+    }
+
+    func bringForward() {
+        panel?.orderFrontRegardless()
     }
 
     var isVisible: Bool { panel != nil }
+}
+
+/// Holds a routine prompt while a checklist is open, because choosing from it would replace
+/// the checklist and lose its ticks. Main thread only.
+final class RoutineOfferGate {
+    private let checklist: RoutineWindowController
+    private let currentState: () -> SessionState
+    private let present: (SessionState) -> Void
+    private var isHolding = false
+
+    init(
+        checklist: RoutineWindowController,
+        currentState: @escaping () -> SessionState,
+        present: @escaping (SessionState) -> Void
+    ) {
+        self.checklist = checklist
+        self.currentState = currentState
+        self.present = present
+        checklist.onClose = { [weak self] in self?.release() }
+    }
+
+    /// Any number of requests made while the checklist is open become one prompt.
+    func request(for state: SessionState) {
+        guard !checklist.isVisible else {
+            isHolding = true
+            return
+        }
+        present(state)
+    }
+
+    func discard() {
+        isHolding = false
+    }
+
+    private func release() {
+        guard isHolding else { return }
+        isHolding = false
+        present(currentState())
+    }
 }
 
 private enum RoutineWindowError: Error, LocalizedError {
