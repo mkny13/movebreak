@@ -44,6 +44,10 @@ struct SessionLifecycle {
         }
     }
 
+    /// A pause this long ends the session. It equals the longest allowed session-end grace, so
+    /// a pause never ends a session sooner than idling would.
+    static let longPause: TimeInterval = 10 * 60
+
     private let configuration: Configuration
     private let now: () -> Date
 
@@ -55,6 +59,7 @@ struct SessionLifecycle {
     private var idleSince: Date?
     private var promptedForSession: Int?
     private var suppressedUntil: Date?
+    private var pausedAt: Date?
 
     init(configuration: Configuration = .current, now: @escaping () -> Date = Date.init) {
         self.configuration = configuration
@@ -124,6 +129,24 @@ struct SessionLifecycle {
 
     mutating func recordRoutineStarted() {
         promptedForSession = sessionID
+    }
+
+    mutating func recordPause() {
+        pausedAt = now()
+    }
+
+    /// Nothing was observed during the pause, so after a long one the next activity is a new
+    /// session. Decline and timeout cooldowns run on regardless.
+    mutating func recordResume() {
+        guard let pausedAt else { return }
+        self.pausedAt = nil
+        guard now().timeIntervalSince(pausedAt) >= Self.longPause else { return }
+        state = .idle
+        candidateState = .idle
+        candidateCount = 0
+        sessionIsOpen = false
+        idleSince = nil
+        promptedForSession = nil
     }
 }
 
@@ -307,6 +330,14 @@ final class SessionDetector {
     /// A finished routine suppresses only until the next session, not on a clock.
     func recordRoutineStarted() {
         lifecycle.recordRoutineStarted()
+    }
+
+    func recordPause() {
+        lifecycle.recordPause()
+    }
+
+    func recordResume() {
+        lifecycle.recordResume()
     }
 
     var isSupported: Bool { AudioActivityMonitor.isSupported }

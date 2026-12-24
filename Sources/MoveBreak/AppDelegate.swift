@@ -494,7 +494,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         isPaused = paused
         if paused {
             pollScheduler.pause()
+            pollScheduler.perform { [detector] in detector.recordPause() }
         } else {
+            pollScheduler.perform { [detector] in detector.recordResume() }
             pollScheduler.resume()
         }
         statusItem?.menu?.item(withTag: MenuTag.pause.rawValue)?.title =

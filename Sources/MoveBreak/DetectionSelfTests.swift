@@ -299,6 +299,51 @@ enum DetectionSelfTests {
         return reporter.failureCount
     }
 
+    private static func runPauseCases() -> Int {
+        let reporter = SelfTestReporter()
+        let configuration = SessionLifecycle.Configuration(
+            debouncePolls: 2, sessionEndGrace: 60, declineCooldown: 45 * 60, timeoutCooldown: 15 * 60
+        )
+        /// Prompts in one meeting, pauses, then resumes into activity. Returns prompts after resuming.
+        func promptsAfterPause(_ pause: TimeInterval, declined: Bool = false, timedOut: Bool = false)
+            -> (prompts: Int, sessionID: Int) {
+            let clock = TestClock()
+            let detector = SessionDetector(lifecycleConfiguration: configuration, now: { clock.current })
+            var prompts = 0
+            detector.onPromptDue = { _ in prompts += 1 }
+            func poll(_ times: Int) {
+                for _ in 0..<times {
+                    detector.accept(Classification(state: .meeting, reason: "", activeProcesses: [], inspections: []))
+                    clock.advance(2)
+                }
+            }
+            poll(3)
+            if declined { detector.recordDecline() }
+            if timedOut { detector.recordTimeout() }
+            prompts = 0
+            detector.recordPause()
+            clock.advance(pause)
+            detector.recordResume()
+            poll(1)
+            reporter.check("pause of \(Int(pause))s: one poll after resuming never prompts", prompts == 0)
+            poll(4)
+            return (prompts, detector.sessionID)
+        }
+
+        reporter.check("long pause is ten minutes", SessionLifecycle.longPause == 600)
+        let short = promptsAfterPause(599)
+        reporter.check("pause under ten minutes keeps the session", short.prompts == 0 && short.sessionID == 1)
+        let long = promptsAfterPause(600)
+        reporter.check("ten-minute pause starts a new session that prompts once", long.prompts == 1 && long.sessionID == 2)
+        let declined = promptsAfterPause(20 * 60, declined: true)
+        reporter.check("decline cooldown still applies across a long pause", declined.prompts == 0 && declined.sessionID == 2)
+        let timedOut = promptsAfterPause(11 * 60, timedOut: true)
+        reporter.check("timeout cooldown still applies across a long pause", timedOut.prompts == 0 && timedOut.sessionID == 2)
+        let expired = promptsAfterPause(46 * 60, declined: true)
+        reporter.check("expired cooldown does not hold back the new session", expired.prompts == 1)
+        return reporter.failureCount
+    }
+
     /// Uses the real checklist window, never put on screen.
     private static func runHeldPromptCases() -> Int {
         let reporter = SelfTestReporter()
@@ -957,6 +1002,7 @@ enum DetectionSelfTests {
         print("")
         print("Deterministic debounce and session lifecycle")
         failures += runSessionLifecycleCases()
+        failures += runPauseCases()
         print("")
         print("Prompts held while a checklist is open")
         failures += runHeldPromptCases()

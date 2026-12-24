@@ -83,7 +83,8 @@ is therefore an explicit browsing-data disclosure.
 `SessionLifecycle` debounces state changes, preserves one logical session across short idle
 gaps and meeting-to-video transitions, prompts at most once per session, and applies separate
 decline and timeout cooldowns. After continuous idle exceeds the configured grace period,
-the next active observation opens a new session.
+the next active observation opens a new session. Resuming after a pause of ten minutes or more does
+the same, because nothing was observed meanwhile; cooldowns still apply.
 
 ## Concurrency and UI boundary
 
