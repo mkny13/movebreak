@@ -99,7 +99,9 @@ The default lifecycle rules are:
 - **Not now** suppresses prompts for 45 minutes;
 - an unanswered prompt closes after 30 seconds and suppresses prompts for 15 minutes;
 - a prompt that comes due while a checklist is open waits, and appears once when you finish or
-  close the checklist. Pausing detection or starting a **Local:** routine drops it; and
+  close the checklist. Pausing detection or starting a **Local:** routine drops it;
+- resuming after a pause of ten minutes or more starts a new session, so the next meeting or video
+  can prompt. A shorter pause keeps the current session; and
 - 60 seconds of continuous idle ends a session. Moving from a meeting directly into a video
   is still one session, so it does not produce a second prompt.
 
