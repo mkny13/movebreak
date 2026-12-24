@@ -1,4 +1,5 @@
 import Darwin
+import AppKit
 import Foundation
 
 enum PersistenceSelfTests {
@@ -243,12 +244,46 @@ enum PersistenceSelfTests {
             )
             outbox.enqueue(SessionRecord(completion: value, destination: originA)) { _ in }
             reporter.check(name, eventually { load(outbox)?.items.first?.state == expected })
+            let expectedStatus = expected == .retryScheduled
+                ? GroundworkOutboxStatus(pending: 1, failed: 0) : GroundworkOutboxStatus(pending: 0, failed: 1)
+            reporter.check("\(name): counted once", eventually { outbox.status == expectedStatus })
             if status == 429 {
                 reporter.check("Retry-After is respected", (load(outbox)?.items.first?.nextAttemptAt?
                     .timeIntervalSinceNow ?? 0) > 50)
             }
             try? fixture.cleanup()
         }
+        return reporter.failureCount
+    }
+
+    private final class MenuTarget: NSObject {
+        @objc func act(_ sender: NSMenuItem) {}
+    }
+
+    private static func runSyncMenuCases() -> Int {
+        let reporter = SelfTestReporter()
+        let target = MenuTarget()
+        let items = GroundworkSyncMenuItems(target: target, retryAction: #selector(MenuTarget.act(_:)))
+        let menu = NSMenu()
+        let other = NSMenuItem(title: "Other", action: #selector(MenuTarget.act(_:)), keyEquivalent: "")
+        other.target = target
+        menu.addItem(other)
+        items.add(to: menu)
+        let cases: [(GroundworkOutboxStatus, String, Bool)] = [
+            (.init(), "Groundwork Sync: Up to Date", false),
+            (.init(pending: 2, failed: 0), "Groundwork Sync: 2 Pending", true),
+            (.init(pending: 0, failed: 1), "Groundwork Sync: 1 Needs Attention", true),
+            (.init(pending: 2, failed: 1), "Groundwork Sync: 2 Pending, 1 Needs Attention", true),
+            (.init(), "Groundwork Sync: Up to Date", false),
+        ]
+        for (status, title, canRetry) in cases {
+            items.update(status)
+            menu.update() // AppKit's own enabling pass, as when the menu opens.
+            reporter.check("sync menu title: \(title)", expected: title, actual: items.status.title)
+            reporter.check("sync menu \(title): Retry \(canRetry ? "available" : "greyed out")",
+                           items.retry.isEnabled == canRetry)
+        }
+        reporter.check("sync menu leaves other items available", other.isEnabled && !items.status.isEnabled)
         return reporter.failureCount
     }
 
@@ -275,7 +310,7 @@ enum PersistenceSelfTests {
         outbox.enqueue(SessionRecord(completion: valueUnbound, destination: nil)) { _ in }
         Thread.sleep(forTimeInterval: 0.05)
         reporter.check("Unconfigured completion stays visible without network", transport.requestCount == 0
-            && outbox.status.failed == 1)
+            && outbox.status == GroundworkOutboxStatus(pending: 0, failed: 1))
         outbox.enqueue(SessionRecord(completion: valueA, destination: originA)) { _ in }
         reporter.check("Unconfigured work does not block a later bound destination", eventually {
             observed.value.first == originA && load(outbox)?.delivered.count == 1
@@ -1002,6 +1037,7 @@ enum PersistenceSelfTests {
         print("")
         print("Groundwork HTTP failure classification & Retry-After")
         failures += runFailureClassificationCases()
+        failures += runSyncMenuCases()
         print("")
         print("Destination binding, explicit reassignment & legacy isolation")
         failures += runDestinationAndLegacyIsolationCases()

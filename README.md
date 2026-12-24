@@ -389,7 +389,8 @@ retries, so a lost response can be retried without creating another History sess
 429, and server failures back off with jitter; `Retry-After` is honored. Authentication errors
 pause for reconfiguration, while rejected 400/409 records remain available for inspection.
 
-The menu shows pending and failed counts and offers **Retry Groundwork Sync**. Using that control
+The menu counts each unsent item once, as pending or as needing attention, and offers **Retry
+Groundwork Sync**, which is greyed out when there is nothing to retry. Using that control
 after first-time configuration explicitly binds previously unconfigured work to the current
 origin. Work already bound to a different origin is never silently reassigned; reconfigure the
 matching origin and retry instead. No completion request runs on the CoreAudio polling path.
