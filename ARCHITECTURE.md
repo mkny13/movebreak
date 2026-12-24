@@ -215,8 +215,8 @@ receipt removes work and records its UUID; a lost response safely retries the sa
 
 Network/429/5xx failures use bounded exponential backoff with jitter and honor `Retry-After`.
 Authentication pauses until explicit retry after reconfiguration; permanent 400/409 and malformed
-responses remain visible without a tight loop. The menu reports pending/failed counts and provides
-explicit retry. Unconfigured records bind only on that explicit action; records already bound to
+responses remain visible without a tight loop. The menu counts each item once, as pending or failed, and
+provides explicit retry, greyed out when there is nothing to retry. Unconfigured records bind only on that explicit action; records already bound to
 another origin are never reassigned. Legacy Notion files, preferences, and Keychain items are left
 on disk but no active code reads, writes, or uploads them.
 

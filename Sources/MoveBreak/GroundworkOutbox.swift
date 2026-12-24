@@ -29,13 +29,18 @@ struct GroundworkOutboxDocument: Codable, Equatable {
 }
 
 struct GroundworkOutboxStatus: Equatable {
+    /// Waiting to be sent. Never includes items counted in `failed`.
     var pending = 0
     var failed = 0
 
+    var canRetry: Bool { pending > 0 || failed > 0 }
+
     var summary: String {
-        if pending == 0 && failed == 0 { return "Groundwork Sync: Up to Date" }
-        if failed == 0 { return "Groundwork Sync: \(pending) Pending" }
-        return "Groundwork Sync: \(pending) Pending, \(failed) Needs Attention"
+        guard canRetry else { return "Groundwork Sync: Up to Date" }
+        var parts: [String] = []
+        if pending > 0 { parts.append("\(pending) Pending") }
+        if failed > 0 { parts.append("\(failed) Needs Attention") }
+        return "Groundwork Sync: " + parts.joined(separator: ", ")
     }
 }
 
@@ -357,12 +362,10 @@ final class GroundworkOutbox {
     }
 
     private func publishStatus(_ document: GroundworkOutboxDocument) {
-        let status = GroundworkOutboxStatus(
-            pending: document.items.count,
-            failed: document.items.filter {
-                $0.destination == nil || $0.state == .authenticationPaused || $0.state == .permanentFailure
-            }.count
-        )
+        let failed = document.items.filter {
+            $0.destination == nil || $0.state == .authenticationPaused || $0.state == .permanentFailure
+        }.count
+        let status = GroundworkOutboxStatus(pending: document.items.count - failed, failed: failed)
         statusLock.withLock { cachedStatus = status }
         notifyStatusChanged()
     }

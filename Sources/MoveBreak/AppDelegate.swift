@@ -107,6 +107,30 @@ enum LaunchMode: Equatable {
     }
 }
 
+/// The menu's Groundwork sync status line and its Retry item.
+final class GroundworkSyncMenuItems {
+    let status = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    let retry: NSMenuItem
+
+    init(target: AnyObject, retryAction: Selector) {
+        retry = NSMenuItem(title: "Retry Groundwork Sync", action: retryAction, keyEquivalent: "")
+        retry.target = target
+        status.isEnabled = false
+    }
+
+    func add(to menu: NSMenu) {
+        // Otherwise AppKit enables every item whose action has a target, including Retry.
+        menu.autoenablesItems = false
+        menu.addItem(status)
+        menu.addItem(retry)
+    }
+
+    func update(_ outbox: GroundworkOutboxStatus) {
+        status.title = outbox.summary
+        retry.isEnabled = outbox.canRetry
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private let detector = SessionDetector()
@@ -122,6 +146,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         present: { [weak self] state in self?.showRoutineOffer(for: state) }
     )
 
+    private lazy var syncItems = GroundworkSyncMenuItems(
+        target: self, retryAction: #selector(retryGroundworkSync(_:))
+    )
     private var statusItem: NSStatusItem?
     private var pollTimer: Timer?
     private var isPaused = false
@@ -355,24 +382,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        let syncStatus = NSMenuItem(
-            title: GroundworkOutbox.shared.status.summary,
-            action: nil,
-            keyEquivalent: ""
-        )
-        syncStatus.isEnabled = false
-        syncStatus.tag = MenuTag.syncStatus.rawValue
-        menu.addItem(syncStatus)
-
-        let retrySync = NSMenuItem(
-            title: "Retry Groundwork Sync",
-            action: #selector(retryGroundworkSync(_:)),
-            keyEquivalent: ""
-        )
-        retrySync.target = self
-        retrySync.tag = MenuTag.retrySync.rawValue
-        retrySync.isEnabled = GroundworkOutbox.shared.status.pending > 0
-        menu.addItem(retrySync)
+        syncItems.add(to: menu)
+        refreshGroundworkSyncStatus()
 
         menu.addItem(.separator())
 
@@ -437,8 +448,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case status = 1
         case pause = 2
         case routinesEnd = 3
-        case syncStatus = 4
-        case retrySync = 5
     }
 
     private func updateStatusTitle(_ state: SessionState) {
@@ -480,10 +489,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func refreshGroundworkSyncStatus() {
-        guard let menu = statusItem?.menu else { return }
-        let status = GroundworkOutbox.shared.status
-        menu.item(withTag: MenuTag.syncStatus.rawValue)?.title = status.summary
-        menu.item(withTag: MenuTag.retrySync.rawValue)?.isEnabled = status.pending > 0
+        syncItems.update(GroundworkOutbox.shared.status)
     }
 
     @objc private func togglePause(_ sender: NSMenuItem) {
