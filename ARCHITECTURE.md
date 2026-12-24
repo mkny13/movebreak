@@ -241,7 +241,9 @@ the next staging attempt.
 Replacement targets the running bundle's actual location and relaunches only when detection
 is unpaused and idle and no prompt, routine, or editor panel is visible. A validation failure
 leaves the installed bundle untouched. A reported replacement failure does not relaunch and
-is retried from the staged candidate at a later safe moment.
+is retried from the staged candidate at a later safe moment, at least an hour after the failure.
+A staged app is forgotten when a newer release starts staging, when its files are gone, or once it
+has been swapped in, so a later check can stage again. Installs never stop or move the daily check.
 
 Subprocess stdout and stderr use synchronously owned, nonblocking pipes and retain at most 1 MiB
 per stream while continuing to drain excess output. The runner waits with
