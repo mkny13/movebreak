@@ -337,9 +337,17 @@ enum PersistenceSelfTests {
         ) { _ in notified = true }
         RunLoop.main.run(until: Date().addingTimeInterval(0.05)) // Discard earlier notifications.
         notified = false
-        corruptOutbox.drain()
-        let deadline = Date().addingTimeInterval(3)
-        while !notified && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        do {
+            let captured = try SelfTestSupport.captureOutput {
+                corruptOutbox.drain()
+                let deadline = Date().addingTimeInterval(3)
+                while !notified && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            }
+            reporter.check("Failed drain emits an outbox diagnostic",
+                captured.stderr.contains("Groundwork outbox drain failed; data preserved."))
+        } catch {
+            reporter.check("Failed drain diagnostic is captured", false, detail: "\(error)")
+        }
         reporter.check("Failed drain refreshes the sync status", notified && corruptOutbox.status.failed == 1)
         NotificationCenter.default.removeObserver(observer)
         try? corruptFixture.cleanup()
@@ -869,8 +877,14 @@ enum PersistenceSelfTests {
             try store.replace(corrupt, at: outbox.fileURL.lastPathComponent)
             let result = LockedBox<Result<SessionRecord, Error>?>(nil)
             let done = DispatchSemaphore(value: 0)
-            logger.logCompletion(completion: value) { result.value = $0; done.signal() }
-            reporter.check("Outbox failure completes callback", done.wait(timeout: .now() + 3) == .success)
+            var completed = false
+            let captured = try SelfTestSupport.captureOutput {
+                logger.logCompletion(completion: value) { result.value = $0; done.signal() }
+                completed = done.wait(timeout: .now() + 3) == .success
+            }
+            reporter.check("Outbox failure completes callback", completed)
+            reporter.check("Outbox failure emits a persistence diagnostic",
+                captured.stderr.contains("SessionLogger outbox persistence failure"))
             reporter.check("History commit alone does not acknowledge completion",
                 { if case .failure? = result.value { return true }; return false }())
             reporter.check("Outbox failure retains exactly one committed history UUID",

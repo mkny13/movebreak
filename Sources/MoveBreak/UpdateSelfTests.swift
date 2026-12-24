@@ -67,27 +67,43 @@ enum UpdateSelfTests {
             let dailyCheck = timer?.fireDate
 
             updater.setStagedApp(fixture.url, version: "v9.9")
-            for _ in 0..<3 {
-                updater.installStagedUpdateIfPossible()
-                clock.addTimeInterval(2)
+            let polled = try SelfTestSupport.captureOutput {
+                for _ in 0..<3 {
+                    updater.installStagedUpdateIfPossible()
+                    clock.addTimeInterval(2)
+                }
             }
             reporter.check("failed install is not retried on every poll", attempts == 1)
+            reporter.check("failed install is logged once, not on every poll",
+                           polled.stderr.components(separatedBy: "[Updater] install failed:").count == 2)
             reporter.check("failed install keeps the staged app", updater.hasStagedApp)
             clock.addTimeInterval(60 * 60)
-            updater.installStagedUpdateIfPossible()
+            let retried = try SelfTestSupport.captureOutput {
+                updater.installStagedUpdateIfPossible()
+            }
             reporter.check("failed install is retried after the delay", attempts == 2)
+            reporter.check("failed retry is logged", retried.stderr.contains("[Updater] install failed:"))
 
             updater.setStagedApp(fixture.url.appendingPathComponent("gone.app"), version: "v9.9")
-            updater.installStagedUpdateIfPossible()
+            let missing = try SelfTestSupport.captureOutput {
+                updater.installStagedUpdateIfPossible()
+            }
             reporter.check("missing staged app is forgotten without an install attempt",
                            attempts == 2 && !updater.hasStagedApp)
+            reporter.check("missing staged app is logged",
+                           missing.stderr.contains("[Updater] staged update is missing"))
 
             failure = nil
             updater.setStagedApp(fixture.url, version: "v9.9")
-            updater.installStagedUpdateIfPossible()
-            updater.installStagedUpdateIfPossible()
+            let relaunched = try SelfTestSupport.captureOutput {
+                updater.installStagedUpdateIfPossible()
+                updater.installStagedUpdateIfPossible()
+            }
             reporter.check("failed relaunch does not reinstall the consumed app",
                            attempts == 3 && relaunches == 1 && !updater.hasStagedApp)
+            reporter.check("install and failed relaunch are logged",
+                           relaunched.stderr.contains("[Updater] installed v9.9, relaunching")
+                           && relaunched.stderr.contains("[Updater] relaunch failed:"))
             reporter.check("installs never stop or postpone the daily check",
                            timer?.isValid == true && updater.checkTimer === timer && timer?.fireDate == dailyCheck)
         } catch {

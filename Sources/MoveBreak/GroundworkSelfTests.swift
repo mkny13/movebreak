@@ -1432,8 +1432,11 @@ enum GroundworkSelfTests {
                     case .malformed: result = .failure(.malformedResponse)
                     }
                     let direct = try seeded("direct-\(index)", seed)
-                    let resolved = direct.resolve(result: result, origin: net == .unconfigured ? nil : origin,
+                    var resolved: GroundworkRoutineAvailability!
+                    let directOutput = try SelfTestSupport.captureOutput {
+                        resolved = direct.resolve(result: result, origin: net == .unconfigured ? nil : origin,
                                                   locationID: "office", durationMinutes: 5, localRoutines: [])
+                    }
                     reporter.check("cache/provider state selection: \(name) availability", expected: expectedAvailability, actual: availability(resolved))
 
                     let providerCache = try seeded("provider-\(index)", seed)
@@ -1441,17 +1444,25 @@ enum GroundworkSelfTests {
                     var delivered: RoutineOfferState?
                     let provider = GroundworkRoutineProvider(cache: providerCache,
                                                              clientFactory: { net == .unconfigured ? nil : try scriptedClient(transport) })
-                    _ = provider.requestOffer(localRoutines: []) { _, state in delivered = state }
-                    if net != .unconfigured {
-                        switch net {
-                        case .live: transport.complete(0, body: titled("New desk reset"))
-                        case .empty: transport.complete(0, body: Data("{\"schemaVersion\":1,\"generatedAt\":\"2026-09-17T14:30:00.000Z\",\"routine\":null}".utf8))
-                        case .auth: transport.complete(0, body: nil, reply: .http(401, [:]))
-                        case .retry: transport.complete(0, body: nil, reply: .http(503, [:]))
-                        default: transport.complete(0, body: Data("{bad".utf8))
+                    let providerOutput = try SelfTestSupport.captureOutput {
+                        _ = provider.requestOffer(localRoutines: []) { _, state in delivered = state }
+                        if net != .unconfigured {
+                            switch net {
+                            case .live: transport.complete(0, body: titled("New desk reset"))
+                            case .empty: transport.complete(0, body: Data("{\"schemaVersion\":1,\"generatedAt\":\"2026-09-17T14:30:00.000Z\",\"routine\":null}".utf8))
+                            case .auth: transport.complete(0, body: nil, reply: .http(401, [:]))
+                            case .retry: transport.complete(0, body: nil, reply: .http(503, [:]))
+                            default: transport.complete(0, body: Data("{bad".utf8))
+                            }
                         }
                     }
                     reporter.check("cache/provider state selection: \(name) offer", expected: expectedOffer, actual: offer(delivered))
+                    // Only a live reply over a corrupt cache file fails to save, once per path.
+                    let saveFailure = seed == .corrupt && net == .live
+                        ? "Groundwork cache save failed; existing data preserved.\n" : ""
+                    reporter.check("cache/provider state selection: \(name) diagnostics",
+                                   expected: saveFailure + saveFailure,
+                                   actual: directOutput.stderr + providerOutput.stderr)
                     let actualLookup = lookup(providerCache)
                     reporter.check("cache/provider state selection: \(name) lookup",
                                    actualLookup.hasPrefix(expectedLookup) || actualLookup == expectedLookup,
