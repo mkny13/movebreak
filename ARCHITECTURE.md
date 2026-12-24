@@ -198,7 +198,9 @@ boundary failures through throwing APIs, cache corrupt states/save diagnostics, 
 callbacks. This protects against other users and path indirection, not malicious code already
 running as the same user (which can alter owned directories or permissions).
 `sessions.jsonl` is append-only local history and is synchronized before acknowledgement or
-network work. New records embed the structured completion, stable client UUID, and destination
+network work. A failed append is truncated back to the previous length, and an append after an
+unterminated line starts a new one. An undecodable line stays in place: it does not block saving
+(the duplicate check skips it), but launch recovery still refuses the whole history. New records embed the structured completion, stable client UUID, and destination
 origin; missing optional fields keep old JSONL lines readable and prevent historical upload.
 `groundwork-outbox-v1.json` is replaced atomically and contains origin-bound work plus a durable
 receipt ledger. Launch reconciliation repairs a crash between history and outbox writes without

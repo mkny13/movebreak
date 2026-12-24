@@ -80,13 +80,29 @@ final class PrivateFileStore {
         return try handle.readToEnd() ?? Data()
     }
 
-    func append(_ data: Data, to name: String) throws {
-        guard let fd = try openFile(name, flags: O_WRONLY | O_APPEND | O_CREAT) else { return }
+    /// A failed append restores the previous length, so a reported failure leaves no partial data.
+    /// `onNewLine` first ends an unterminated last line instead of joining it to `data`.
+    func append(_ data: Data, to name: String, onNewLine: Bool = false,
+                write: (FileHandle, Data) throws -> Void = { try $0.write(contentsOf: $1) }) throws {
+        guard let fd = try openFile(name, flags: O_RDWR | O_APPEND | O_CREAT) else { return }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() } // Cleanup must not replace the operation error.
-        try handle.write(contentsOf: data)
-        try handle.synchronize()
-        guard fsync(directory) == 0 else { throw Self.failure() }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw Self.failure() }
+        var data = data
+        if onNewLine && info.st_size > 0 {
+            var last: UInt8 = 0
+            guard pread(fd, &last, 1, info.st_size - 1) == 1 else { throw Self.failure() }
+            if last != UInt8(ascii: "\n") { data.insert(UInt8(ascii: "\n"), at: data.startIndex) }
+        }
+        do {
+            try write(handle, data)
+            try handle.synchronize()
+            guard fsync(directory) == 0 else { throw Self.failure() }
+        } catch {
+            ftruncate(fd, info.st_size)
+            throw error
+        }
     }
 
     /// The original remains in place until the fully written, private staging file is synced.

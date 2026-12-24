@@ -649,6 +649,53 @@ enum PersistenceSelfTests {
         return reporter.failureCount
     }
 
+    private static func runDamagedHistoryCases() -> Int {
+        let reporter = SelfTestReporter()
+        let fixture = SelfTestTemporaryDirectory(prefix: "movebreak-damaged-history")
+        defer { try? fixture.cleanup() }
+        func save(_ record: SessionRecord, with logger: SessionLogger) -> Bool {
+            let result = LockedBox<Result<SessionRecord, Error>?>(nil)
+            logger.logCompletion(record: record) { result.value = $0 }
+            return eventually { result.value != nil } && { if case .success? = result.value { return true }; return false }()
+        }
+        func newLogger() -> SessionLogger { SessionLogger(supportDir: fixture.url, currentOrigin: { nil }) }
+        do {
+            try fixture.create(permissions: 0o700)
+            let store = try PrivateFileStore(directoryURL: fixture.url)
+            let name = newLogger().logFile.lastPathComponent
+            let first = SessionRecord(completion: completion(), destination: nil)
+            reporter.check("Undamaged save succeeds", save(first, with: newLogger()))
+            let committed = try store.read(name) ?? Data()
+
+            do {
+                try store.append(Data("{\"id\":\"lost\"}\n".utf8), to: name, onNewLine: true) { handle, data in
+                    try handle.write(contentsOf: data.prefix(5))
+                    throw POSIXError(.ENOSPC)
+                }
+                reporter.check("Partial append is surfaced", false)
+            } catch {
+                reporter.check("Partial append is surfaced", (error as? POSIXError)?.code == .ENOSPC)
+            }
+            reporter.check("Partial append restores the previous bytes", try store.read(name) == committed)
+
+            let damaged = committed + Data("{\"id\":\"tor".utf8)
+            try store.replace(damaged, at: name)
+            let second = SessionRecord(completion: completion(), destination: nil)
+            let third = SessionRecord(completion: completion(), destination: nil)
+            let relaunched = newLogger()
+            reporter.check("Save succeeds after relaunch with a damaged line", save(second, with: relaunched))
+            reporter.check("Next save succeeds too", save(third, with: relaunched))
+            reporter.check("Known UUID is still not written twice", save(first, with: newLogger()))
+            let stored = try store.read(name) ?? Data()
+            reporter.check("Damaged bytes are preserved in place", stored.starts(with: damaged + Data("\n".utf8)))
+            let ids = stored.split(separator: UInt8(ascii: "\n")).compactMap {
+                try? JSONDecoder().decode(SessionRecord.self, from: Data($0)).id
+            }
+            reporter.check("Every saved record stays readable exactly once", ids == [first.id, second.id, third.id])
+        } catch { reporter.check("Damaged history cases complete", false, detail: "\(error)") }
+        return reporter.failureCount
+    }
+
     private static func runControlledDeliveryCases() -> Int {
         let reporter = SelfTestReporter()
         let fixture = SelfTestTemporaryDirectory(prefix: "movebreak-controlled-delivery")
@@ -914,6 +961,7 @@ enum PersistenceSelfTests {
         var failures = 0
         failures += runLocalRoutineNameCases()
         failures += runInputMatrixCases()
+        failures += runDamagedHistoryCases()
         failures += runControlledDeliveryCases()
         failures += runRetryBoundaryMatrix()
         failures += runCommitBoundaryCases()
