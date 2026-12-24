@@ -364,6 +364,10 @@ final class GroundworkOutbox {
             }.count
         )
         statusLock.withLock { cachedStatus = status }
+        notifyStatusChanged()
+    }
+
+    private func notifyStatusChanged() {
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: .groundworkOutboxChanged, object: self)
         }
@@ -372,6 +376,7 @@ final class GroundworkOutbox {
     private func report(_ operation: String, error: Error) {
         FileHandle.standardError.write(Data("Groundwork outbox \(operation) failed; data preserved.\n".utf8))
         statusLock.withLock { cachedStatus.failed = max(1, cachedStatus.failed) }
+        notifyStatusChanged()
     }
 }
 

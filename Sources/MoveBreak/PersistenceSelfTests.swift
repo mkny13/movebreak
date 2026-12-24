@@ -331,6 +331,17 @@ enum PersistenceSelfTests {
         })
         reporter.check("Malformed outbox is preserved byte-for-byte",
             (try? Data(contentsOf: corruptOutbox.fileURL)) == corruptBytes)
+        var notified = false
+        let observer = NotificationCenter.default.addObserver(
+            forName: .groundworkOutboxChanged, object: corruptOutbox, queue: nil
+        ) { _ in notified = true }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05)) // Discard earlier notifications.
+        notified = false
+        corruptOutbox.drain()
+        let deadline = Date().addingTimeInterval(3)
+        while !notified && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        reporter.check("Failed drain refreshes the sync status", notified && corruptOutbox.status.failed == 1)
+        NotificationCenter.default.removeObserver(observer)
         try? corruptFixture.cleanup()
         return reporter.failureCount
     }

@@ -73,7 +73,7 @@ struct Routine: Identifiable {
         return GroundworkRoutineSnapshot(
             routineID: nil,
             title: title,
-            durationMinutes: estimatedMinutes,
+            durationMinutes: min(estimatedMinutes, 30), // Groundwork accepts 1-30 minutes.
             locationID: nil,
             posture: nil,
             items: exercises.map {
