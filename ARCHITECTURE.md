@@ -147,7 +147,9 @@ cancellation, typed authentication/retryable/permanent failures, strict version-
 validation, and GET/POST request construction. The transport creates its session on first send,
 serializing initialization with a lock. The session retains a separate stateless delegate that
 has no reference to the transport; transport teardown invalidates and cancels an initialized
-session without creating an unused one. Cancellation handles retain their task, not the
+session without creating an unused one. Each `GroundworkClient` request keeps its transport alive
+until its response arrives, so the outbox and routine provider may drop the client immediately;
+the transport is then released. Cancellation handles retain their task, not the
 transport. Offline URLProtocol lifetime tests cover completed, failed, cancelled, pending,
 and never-started transports with weak references and bounded callback waits. A configuration
 factory allows those tests to intercept requests without network access.

@@ -132,6 +132,104 @@ enum GroundworkSelfTests {
         return reporter.failureCount
     }
 
+    /// Answers every request offline after a short delay, unless it is cancelled first.
+    private final class DelayedProtocol: URLProtocol {
+        private let lock = NSLock()
+        private var stopped = false
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) {
+                guard !self.lock.withLock({ self.stopped }), let url = self.request.url else { return }
+                let body = url.lastPathComponent == "session"
+                    ? #"{"schemaVersion":1,"clientSessionId":"\#(GroundworkSelfTests.droppedClientSessionID.uuidString)","acceptedAt":"2026-09-17T14:30:00.000Z","duplicate":false}"#
+                    : GroundworkSelfTests.responseJSON
+                let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                               headerFields: ["Content-Type": "application/json"])!
+                self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                self.client?.urlProtocol(self, didLoad: Data(body.utf8))
+                self.client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+        override func stopLoading() { lock.withLock { stopped = true } }
+    }
+
+    private static let droppedClientSessionID = UUID()
+
+    /// The app drops its client as soon as a request is sent. Use the concrete transport the same
+    /// way: nothing here may hold the client or transport strongly.
+    private static func runDroppedClientCases() -> Int {
+        let reporter = SelfTestReporter()
+        func eventually(_ condition: () -> Bool) -> Bool {
+            let deadline = Date().addingTimeInterval(3)
+            while !condition() && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            return condition()
+        }
+        weak var weakTransport: GroundworkURLSessionTransport?
+        func makeClient() throws -> GroundworkClient {
+            let transport = GroundworkURLSessionTransport(configuration: {
+                let configuration = GroundworkURLSessionTransport.configuration()
+                configuration.protocolClasses = [DelayedProtocol.self]
+                return configuration
+            })
+            weakTransport = transport
+            return try GroundworkClient(
+                baseURL: URL(string: "https://offline.invalid")!, bearer: "example-bearer", transport: transport
+            )
+        }
+
+        let fixture = SelfTestTemporaryDirectory(prefix: "movebreak-dropped-client")
+        do {
+            try fixture.create(permissions: 0o700)
+            let origin = GroundworkOrigin(url: URL(string: "https://offline.invalid")!)!
+            let routine = Routine(key: "local-test", title: "Local Test", subtitle: "fixture",
+                                  estimatedMinutes: 2, exercises: [ExerciseCatalog.all[0]])
+            let completion = RoutineSessionTracker(
+                routine: routine, clientSessionID: droppedClientSessionID,
+                startedAt: Date(timeIntervalSince1970: 1_800_000_000)
+            ).finish(
+                checkedIDs: [routine.exercises[0].id], actualDoses: [:], warningReasons: [:],
+                finishedAt: Date(timeIntervalSince1970: 1_800_000_100)
+            )!
+            let outbox = GroundworkOutbox(
+                supportDir: fixture.url, currentOrigin: { origin }, clientFactory: { _ in try makeClient() }
+            )
+            outbox.enqueue(SessionRecord(completion: completion, destination: origin)) { _ in }
+            reporter.check("outbox delivers through a client it does not hold", eventually {
+                (try? outbox.readDocument())?.delivered.map(\.clientSessionID) == [droppedClientSessionID]
+            })
+            reporter.check("outbox transport releases after its response", eventually { weakTransport == nil })
+
+            let suiteName = "com.mike.movebreak.tests.dropped-client.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            Preferences.withDefaults(defaults) {
+                Preferences.groundworkLocationID = "office"
+                let provider = GroundworkRoutineProvider(
+                    cache: GroundworkRoutineCache(directoryURL: fixture.url.appendingPathComponent("cache")),
+                    clientFactory: makeClient
+                )
+                var title: String?
+                // Drains the main thread's reference to the task, as the app's event loop does.
+                autoreleasepool {
+                    _ = provider.requestOffer(localRoutines: []) { _, state in
+                        if case .generated(let routine) = state { title = routine.title }
+                    }
+                }
+                reporter.check("routine offer arrives through a client it does not hold",
+                               eventually { title == "Desk reset" })
+                reporter.check("routine transport releases after its response", eventually { weakTransport == nil })
+            }
+        } catch {
+            reporter.check("dropped-client fixtures", false, detail: "\(error)")
+        }
+        try? fixture.cleanup()
+        return reporter.failureCount
+    }
+
     private final class KeychainBackend: KeychainStorageBackend {
         var values: [String: Data] = [:]
         var writeError: Error?
@@ -1503,6 +1601,7 @@ enum GroundworkSelfTests {
         print("Groundwork v1 contract, transport failures & redirect boundary")
         failures += runContractAndTransportCases()
         failures += runTransportLifetimeCases()
+        failures += runDroppedClientCases()
         failures += runBoundaryCases()
         print("")
         print("Groundwork completion request encoding")

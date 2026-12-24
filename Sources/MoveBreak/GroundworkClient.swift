@@ -189,7 +189,9 @@ final class GroundworkClient {
         request.httpMethod = "GET"
         let gate = NSLock()
         var delivered = false
-        return transport.send(request) { data, response, error in
+        return transport.send(request) { [transport] data, response, error in
+            // Callers may drop the client at once; transport teardown would cancel this request.
+            defer { withExtendedLifetime(transport) {} }
             let first: Bool = gate.withLock {
                 defer { delivered = true }
                 return !delivered
@@ -227,7 +229,9 @@ final class GroundworkClient {
         }
         let gate = NSLock()
         var delivered = false
-        return transport.send(request) { data, response, error in
+        return transport.send(request) { [transport] data, response, error in
+            // Callers may drop the client at once; transport teardown would cancel this request.
+            defer { withExtendedLifetime(transport) {} }
             let first: Bool = gate.withLock {
                 defer { delivered = true }
                 return !delivered
