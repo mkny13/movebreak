@@ -97,7 +97,9 @@ The default lifecycle rules are:
 
 - two matching polls are required for a state change;
 - **Not now** suppresses prompts for 45 minutes;
-- an unanswered prompt closes after 30 seconds and suppresses prompts for 15 minutes; and
+- an unanswered prompt closes after 30 seconds and suppresses prompts for 15 minutes;
+- a prompt that comes due while a checklist is open waits, and appears once when you finish or
+  close the checklist. Pausing detection or starting a **Local:** routine drops it; and
 - 60 seconds of continuous idle ends a session. Moving from a meeting directly into a video
   is still one session, so it does not produce a second prompt.
 

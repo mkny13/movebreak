@@ -116,6 +116,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let routineStore = RoutineStore.shared
     private let routineProvider = GroundworkRoutineProvider()
     private lazy var pollScheduler = SerialPollScheduler()
+    private lazy var offerGate = RoutineOfferGate(
+        checklist: routineWindow,
+        currentState: { [weak self] in self?.detectedState ?? .idle },
+        present: { [weak self] state in self?.showRoutineOffer(for: state) }
+    )
 
     private var statusItem: NSStatusItem?
     private var pollTimer: Timer?
@@ -155,7 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             switch command {
             case .show:
                 let state = self.detectedState == .idle ? .meeting : self.detectedState
-                self.showRoutineOffer(for: state)
+                self.requestOfferManually(for: state)
             case .quit:
                 NSApplication.shared.terminate(nil)
             case .pause:
@@ -195,7 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         detector.onPromptDue = { [weak self] state in
             onMain {
                 guard let self, !self.isPaused else { return }
-                self.showRoutineOffer(for: state)
+                self.offerGate.request(for: state)
             }
         }
         wirePromptCallbacks()
@@ -240,6 +245,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Asked for by the user, so an open checklist comes forward instead of nothing happening.
+    private func requestOfferManually(for state: SessionState) {
+        offerGate.request(for: state)
+        routineWindow.bringForward()
+    }
+
+    /// Reached only through `offerGate`, which holds prompts while a checklist is open.
     private func showRoutineOffer(for state: SessionState) {
         let presentation = prompt.showLoading(for: state)
         let localRoutines = routineStore.resolvedRoutines
@@ -447,12 +459,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func startRoutine(_ sender: NSMenuItem) {
         guard let key = sender.representedObject as? String else { return }
         if key == MenuTag.generatedRoutineKey {
-            showRoutineOffer(for: detectedState)
+            requestOfferManually(for: detectedState)
             return
         }
         guard
               let routine = routineStore.resolvedRoutines.first(where: { $0.key == key })
         else { return }
+        offerGate.discard()
         prompt.dismiss(cancelTimer: true)
         pollScheduler.perform { [detector] in detector.recordRoutineStarted() }
         routineWindow.show(routine.shuffledForSession())
@@ -487,6 +500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem?.menu?.item(withTag: MenuTag.pause.rawValue)?.title =
             paused ? "Resume Detection" : "Pause Detection"
         if paused {
+            offerGate.discard()
             prompt.dismiss(cancelTimer: true)
         }
         updateStatusTitle(detectedState)

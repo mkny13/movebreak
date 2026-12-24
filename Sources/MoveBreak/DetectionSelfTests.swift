@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 
@@ -295,6 +296,60 @@ enum DetectionSelfTests {
         timeoutClock.advance(5)
         reporter.check("active session prompts when timeout cooldown expires", timeoutLifecycle.observe(.video) == .video)
 
+        return reporter.failureCount
+    }
+
+    /// Uses the real checklist window, never put on screen.
+    private static func runHeldPromptCases() -> Int {
+        let reporter = SelfTestReporter()
+        let checklist = RoutineWindowController()
+        var window: FloatingPanel?
+        checklist.presentPanel = { window = $0 }
+        var state = SessionState.meeting
+        var prompts: [SessionState] = []
+        let gate = RoutineOfferGate(checklist: checklist, currentState: { state }, present: { prompts.append($0) })
+        let routine = Routines.demoGenerated
+
+        gate.request(for: .video)
+        reporter.check("prompt appears at once with no checklist open", prompts == [.video])
+
+        prompts = []
+        checklist.show(routine)
+        gate.request(for: .meeting)
+        reporter.check("prompt is held while a checklist is open", prompts.isEmpty && checklist.isVisible)
+        gate.request(for: .meeting)
+        gate.request(for: .video)
+        state = .video
+        checklist.close()
+        reporter.check("finished checklist releases one prompt for the current state",
+                       prompts == [.video] && !checklist.isVisible)
+        checklist.show(routine)
+        checklist.close()
+        reporter.check("released prompt does not return after the next checklist", prompts == [.video])
+
+        prompts = []
+        checklist.show(routine)
+        gate.request(for: .meeting)
+        window?.performClose(nil)
+        reporter.check("title-bar close releases the held prompt once", prompts == [.video] && !checklist.isVisible)
+
+        prompts = []
+        checklist.show(routine)
+        gate.request(for: .meeting)
+        checklist.show(routine)
+        reporter.check("replacing the checklist keeps the prompt held", prompts.isEmpty && checklist.isVisible)
+        gate.discard()
+        checklist.close()
+        reporter.check("discarded prompt never appears", prompts.isEmpty && !checklist.isVisible)
+
+        prompts = []
+        state = .idle
+        checklist.show(routine)
+        gate.request(for: .meeting)
+        checklist.close()
+        reporter.check("prompt held past the end of its meeting appears without claiming one", prompts == [.idle])
+        gate.request(for: .meeting)
+        reporter.check("prompts appear at once again afterwards", prompts == [.idle, .meeting])
         return reporter.failureCount
     }
 
@@ -902,6 +957,9 @@ enum DetectionSelfTests {
         print("")
         print("Deterministic debounce and session lifecycle")
         failures += runSessionLifecycleCases()
+        print("")
+        print("Prompts held while a checklist is open")
+        failures += runHeldPromptCases()
         print("")
         print("Bundle identity (helper process → owning app)")
         failures += runIdentityCases()

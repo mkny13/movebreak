@@ -41,7 +41,10 @@ do not start polling or updates. The three demo modes also return before polling
 5. When one prompt is due for the open session, the callback crosses to the main queue and
    presents loading state while the provider requests one configured-duration Groundwork
    routine. Manual menu and remote `--show` requests use the same path; no request occurs in
-   audio polling or at startup. Cancellation plus presentation generations discard results
+   audio polling or at startup. `RoutineOfferGate` holds any of these prompts while a checklist
+   is open and makes no request until then; closing the checklist by any route releases one
+   prompt for the current state, however many were held. Pause or a local start discards it.
+   Cancellation plus presentation generations discard results
    after close, timeout, replacement, or routine start.
 6. A live or cached generated response becomes one numbered offer. Empty, auth, malformed,
    unavailable, unconfigured, and local-fallback states are labeled distinctly; saved local
@@ -739,7 +742,7 @@ Each tracked Swift source appears exactly once below.
 | [`RoutineStore.swift`](Sources/MoveBreak/RoutineStore.swift) | Persists editable saved routines, seeds defaults, and resolves catalog IDs. |
 | [`FloatingPanel.swift`](Sources/MoveBreak/FloatingPanel.swift) | Defines the non-activating AppKit host panel and full-screen placement behavior. |
 | [`PromptPanel.swift`](Sources/MoveBreak/PromptPanel.swift) | Presents loading/error/offline/empty states, numbered choices, and generation-safe dismissal. |
-| [`RoutineWindow.swift`](Sources/MoveBreak/RoutineWindow.swift) | Presents ordered clinical context, warning reasons, and actual-dose capture in the checklist. |
+| [`RoutineWindow.swift`](Sources/MoveBreak/RoutineWindow.swift) | Presents ordered clinical context, warning reasons, and actual-dose capture in the checklist; holds new prompts while it is open. |
 | [`RoutineBuilderWindow.swift`](Sources/MoveBreak/RoutineBuilderWindow.swift) | Presents local routine create/rename/delete and catalog selection UI. |
 
 ### Completion persistence and Groundwork
