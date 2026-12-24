@@ -26,9 +26,6 @@ enum SessionLoggerError: Error, LocalizedError, CustomStringConvertible, Equatab
 final class SessionLogger {
     static let shared = SessionLogger(outbox: .shared)
 
-    static let directoryPermissions: NSNumber = 0o700
-    static let filePermissions: NSNumber = 0o600
-
     private let queue: DispatchQueue
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -67,16 +64,6 @@ final class SessionLogger {
             let store = try PrivateFileStore(directoryURL: supportDir)
             _ = try store.read(logFile.lastPathComponent)
         } catch { report("startup protection", error: error) }
-    }
-
-    /// Compatibility entry point for local-only callers. New HUD completions use the structured
-    /// overload below so their stable UUID and clinical snapshot survive relaunch.
-    func logCompletion(
-        routine: Routine,
-        checkedIDs: Set<String>,
-        completion: ((Result<SessionRecord, Error>) -> Void)? = nil
-    ) {
-        logCompletion(record: SessionRecord(routine: routine, checkedIDs: checkedIDs), completion: completion)
     }
 
     func logCompletion(
@@ -128,8 +115,6 @@ final class SessionLogger {
             }
         }
     }
-
-    func retryPendingSyncs() { outbox.retryFailed() }
 
     func append(_ record: SessionRecord, to file: URL? = nil) throws {
         let target = file ?? logFile

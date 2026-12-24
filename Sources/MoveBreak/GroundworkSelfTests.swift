@@ -738,6 +738,17 @@ enum GroundworkSelfTests {
         } catch {
             reporter.check("generated HUD domain fixture", false, detail: "\(error)")
         }
+        let everything = Routine(
+            key: "everything", title: "Everything", subtitle: "fixture",
+            estimatedMinutes: RoutineStore.estimatedMinutes(forExerciseCount: ExerciseCatalog.all.count),
+            exercises: ExerciseCatalog.all
+        )
+        do {
+            try everything.completionSnapshot.validate(provenance: .local)
+            reporter.check("whole-catalog local routine can sync", everything.estimatedMinutes > 30)
+        } catch {
+            reporter.check("whole-catalog local routine can sync", false, detail: "\(error)")
+        }
         return reporter.failureCount
     }
 
