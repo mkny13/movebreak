@@ -16,7 +16,7 @@ import tempfile
 APPROVED = {
     '.claude/hooks/guard_build_artifacts.py': 'b7f9feb1a7228d76dc2050c6610272190f5a4d4912888629a2f38e4f98e144f4',
     '.github/workflows/build.yml': '099707550d923a5ac730d69ab76bcb20f13b257301ea0802a45587cfe2631b56',
-    '.github/workflows/release.yml': 'b3a235d4372097088ba5ef8461c27132c90ad57fab413a8745f048cfc19aa912',
+    '.github/workflows/release.yml': 'd137b838155cf6efbdff98326eb0d275ee15fab3a7837c4c5766a807d5b8ab21',
     '.github/dependabot.yml': '081d6f1bfe9f08a3a2cbf3f10355381b50f0e78dc3c640761249910adc464096',
     'scripts/build_app.sh': '609f1fcfa098f3d3f09a71913c410042dcfeba19abd85914f05934609abf9484',
     'scripts/check_agent_context.sh': '46e34238f40ef6d8a98800f34156b252c03c5e13ee706ab3a7ec7bfad161befc',
